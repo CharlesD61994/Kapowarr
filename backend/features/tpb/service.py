@@ -1,0 +1,59 @@
+"""Manual TPBs. Resolve from the native library on every read and preview."""
+
+from dataclasses import asdict
+from sqlite3 import Cursor
+from typing import List, Optional
+
+from backend.features.tpb.books import (Definition, positive, read_books,
+                                        save_book)
+from backend.features.tpb.library import reference_cv, resolve
+
+
+def _series(db: Cursor, volume_id: int) -> int:
+    row = db.execute('SELECT comicvine_id FROM volumes WHERE id = ?',
+                     (positive(volume_id),)).fetchone()
+    if not row:
+        raise LookupError('Volume not found')
+    return row[0]
+
+
+def _describe(book: dict, items: dict) -> dict:
+    members = [items[cv] for cv in book['issues']]
+    return dict(book, issues=members, owned_count=sum(i['owned'] for i in members),
+                individual_count=sum(bool(i['file_ids']) for i in members))
+
+
+def shelf(db: Cursor, volume_id: int, book_id: Optional[int] = None) -> List[dict]:
+    if book_id is not None:
+        positive(book_id)
+    books = read_books(db, _series(db, volume_id), book_id)
+    if book_id is not None and not books:
+        raise LookupError('TPB not found')
+    items = resolve(db, (cv for book in books for cv in book['issues']))
+    return [_describe(book, items) for book in books]
+
+
+def manual_book(db: Cursor, volume_id: int, data: dict, *, preview: bool,
+                book_id: Optional[int] = None) -> dict:
+    fields = {'title', 'volume', 'isbn', 'issues'}
+    if book_id is not None:
+        fields.add('revision')
+    if not isinstance(data, dict) or data.keys() - fields:
+        raise ValueError('Invalid book fields')
+    refs = data.get('issues')
+    if not isinstance(refs, list) or not 1 <= len(refs) <= 500:
+        raise ValueError('Select 1 to 500 issues')
+    book = Definition(_series(db, volume_id), data.get('title'),
+                      tuple(reference_cv(db, ref) for ref in refs),
+                      data.get('volume'), data.get('isbn', ''))
+    items = resolve(db, book.issues)
+    if any(i['issue_id'] is None for i in items.values()):
+        raise ValueError('Issue not in the library')
+    if any(i['kind'] in ('tpb', 'hard-cover', 'omnibus') for i in items.values()):
+        raise ValueError('Collection requires a verified issue index')
+    result = _describe(asdict(book), items)
+    if not preview:
+        revision = data.get('revision')
+        result['id'] = save_book(db, book, book_id, revision)
+        result['revision'] = (revision or 0) + 1
+    return result

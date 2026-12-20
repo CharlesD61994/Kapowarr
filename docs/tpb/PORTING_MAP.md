@@ -85,3 +85,4 @@ G est un ancêtre de O à 16 commits d'écart. Les dix fichiers ciblés y ont le
 ## Portages effectifs
 
 * backend/features/tpb/books.py adapte le modèle de P et porte Book.isbn_checksum (maps.py) sans Pydantic. Deux tables normalisées, références CV et révision par recueil. Tests dans tests/Tbackend/features/tpb_books.py.
+* backend/features/tpb/library.py adapte catalog, pending_match, valid_individual_file et acquisition_labels de P aux jointures natives. backend/features/tpb/service.py et frontend/tpb.py couvrent l'aperçu et la gestion manuelle. tests/Tbackend/features/tpb_library.py transpose les scénarios cross_series et stale_skip, sans les modèles asynchrones.

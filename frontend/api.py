@@ -56,6 +56,7 @@ from backend.internals.db_models import FilesDB
 from backend.internals.server import Server, StartTypeHandlers
 from backend.internals.settings import Settings, get_about_data
 from backend.internals.status import StatusHandlers
+from frontend.tpb import register_tpb
 
 api = Blueprint('api', __name__)
 
@@ -218,6 +219,9 @@ def auth(method):
 
     wrapper.__name__ = method.__name__
     return wrapper
+
+
+register_tpb(api, auth, return_api)
 
 
 @api.route('/auth', methods=['POST'])

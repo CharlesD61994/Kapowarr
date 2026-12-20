@@ -21,3 +21,13 @@ Pour chaque lecture résoudre globalement issues → issues_files → files avec
 Prévisualiser avant validation. Garder les écritures SQLite courtes et atomiques, sans réseau ni calcul d'archive sous verrou. Une révision empêche de perdre les corrections concurrentes. Les futurs travaux lourds auront un exécuteur TPB borné et des intentions persistées, avec reprise idempotente après interruption. Legacy et conservation de toutes les sources par défaut.
 
 Pour l'assemblage, travailler hors des racines scannées, contrôler liens, limites, noms, pages et métadonnées. Utiliser un fichier temporaire exclusif, synchroniser le fichier puis le répertoire, publier sans écrasement. Vérifier sur la destination l'empreinte, l'index Pullbox.json, la couverture et la possibilité de relire chaque issue avant d'inscrire durablement les appartenances. Une appartenance vérifiée pourra fournir des pages à plusieurs autres recueils, même sans fichier individuel. Aucune suppression avant publication, validation, journal durable et preuve de restauration. La migration commencera par une simulation sans écriture, même pour un index existant. Komga sera une projection facultative après publication réussie.
+
+## API manuelle
+
+Toutes les routes utilisent l'authentification API Kapowarr. Sous /api/volumes/{id}/tpbs, GET liste les livres, POST /preview résout sans écriture, POST crée, GET /{book_id} relit et PUT /{book_id} remplace avec revision obligatoire (409 en cas de conflit). Le parent est un identifiant local Kapowarr. Exemple synthétique de corps de requête pour un catalogue de test uniquement.
+
+```json
+{"title":"Crossroads","issues":[{"comicvine_id":501},{"series_name":"Action Comics","year":2016,"number":"1","kind":"issue"}]}
+```
+
+volume et isbn sont facultatifs. Le champ issues à l'entrée accepte des références CV ou les quatre champs de rapprochement exact. Une référence CV explicite prime. La validation exige une issue déjà cataloguée, même quand son fichier manque. Lors d'une modification, renvoyer seulement les références, les champs éditables et la révision. Chaque lecture donne le détail actuel et les compteurs owned_count (avec fichiers partagés) et individual_count (au moins une association individuelle). Ces compteurs ne certifient pas le contenu des archives.

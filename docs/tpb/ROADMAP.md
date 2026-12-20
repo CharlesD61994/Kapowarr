@@ -2,7 +2,7 @@
 
 1. Audit et architecture terminés. Voir PORTING_MAP.md.
 2. Schéma et stockage versionné terminés et testés.
-3. Résolution globale et création manuelle multisérie.
+3. Résolution globale des fichiers locaux et création multisérie via API testées. Source exclusivement dans un recueil à traiter à l’étape 5.
 4. Book Boundaries, aperçu et import/export des JSON Pullbox.
 5. Assemblage individuel et groupé, index réversible, vérification, reprise et désassemblage sans retrait des originaux.
 6. Recherche ISBN, validation des éditions et couvertures officielles.
