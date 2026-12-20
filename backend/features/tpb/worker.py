@@ -14,6 +14,7 @@ from zipfile import BadZipFile
 
 from backend.features.tpb import archive
 from backend.features.tpb.books import Conflict, positive, read_books
+from backend.features.tpb.covers import get_cover
 from backend.features.tpb.library import resolve, source_root
 from backend.features.tpb.service import _series
 from backend.features.tpb.storage import (archive_path, db_path, memberships,
@@ -266,7 +267,8 @@ def _execute(db, job):
             raise ValueError('Some issues have no usable source')
         if action == 'check':
             return
-        sha = archive.assemble(root, row[1], book, sources, refs, progress, staged)
+        cover = get_cover(db, key, rev, book['isbn'])
+        sha = archive.assemble(root, row[1], book, sources, refs, progress, staged, cover)
 
     # A completed file alone does not establish ownership. Replay this verification
     # if the process stopped between durable install and database registration.
@@ -282,3 +284,4 @@ def _execute(db, job):
             progress(index)
         db.execute('UPDATE tpb_builds SET recovered=? WHERE book_id=? AND revision=?',
                    (json.dumps(recovered), key, rev))
+

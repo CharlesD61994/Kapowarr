@@ -7,11 +7,13 @@ from pathlib import Path
 from shutil import which
 from tempfile import TemporaryDirectory
 from urllib.parse import urlsplit
+from unittest.mock import patch
 
 from flask import Flask
 from PIL import Image
 from playwright.sync_api import sync_playwright
 
+from backend.features.tpb import covers
 from backend.internals.db import close_db, get_db, set_db_location, setup_db
 from backend.internals.settings import Settings
 from frontend.api import api
@@ -55,15 +57,27 @@ def smoke(browser, width):
 
         client = app.test_client()
 
+        product = dict(title='Superman: Example Event', isbn='9780306406157', publisher='DC Comics',
+                       edition='paperback', published='2024-03-19', distributor=True,
+                       contents=['Superman (2023) #1 and Action Comics (2023) #1'],
+                       source='https://prhcomics.com/book/?isbn=9780306406157')
+        art = BytesIO()
+        im = Image.new('RGB', (600, 900), 'white')
+        im.paste('navy', (0, 0, 300, 900))
+        im.save(art, 'PNG')
+        image, w, h = covers.inspect_image(art.getvalue())
+
         def handle(route):
             req = route.request
             url = urlsplit(req.url)
-            if url.hostname != 'fixture.test' or url.path.endswith('/cover'):
+            if url.hostname != 'fixture.test' or (url.path.endswith('/cover') and '/tpbs/' not in url.path):
                 return route.abort()
             if url.path in ('/api/system/status', '/api/system/tasks'):
                 return route.fulfill(json={'result': []})
-            res = client.open(url.path + '?' + url.query, method=req.method,
-                              data=req.post_data, content_type=req.headers.get('content-type'))
+            with patch('backend.features.tpb.catalog.lookup', return_value=([product], [])), \
+                    patch('backend.features.tpb.covers.find', return_value=(image, w, h, product['source'])):
+                res = client.open(url.path + '?' + url.query, method=req.method,
+                                  data=req.post_data, content_type=req.headers.get('content-type'))
             route.fulfill(status=res.status_code, body=res.data, content_type=res.content_type)
             res.close()
 
@@ -120,6 +134,24 @@ def smoke(browser, width):
         page.get_by_text('Disassembled', exact=False).wait_for()
         assert page.get_by_role('link', name='Download issue').count() == 2
         assert page.eval_on_selector('#tpb-panel', 'p => p.scrollWidth <= p.clientWidth')
+        page.click('#tpb-boundaries')
+        page.fill('#tpb-lookup-code', '0-306-40615-2')
+        page.get_by_role('button', name='Find by ISBN').click()
+        page.get_by_role('button', name='Add to draft').click()
+        page.get_by_text('Added to draft.', exact=False).wait_for()
+        page.click('#tpb-map-submit')
+        page.get_by_text('Confirm 2 books').click()
+        page.wait_for_selector('#tpb-books article:nth-child(2)')
+        event = page.locator('#tpb-books article').filter(has_text='Superman: Example Event')
+        event.get_by_role('button', name='Find official cover').click()
+        event.get_by_role('button', name='Keep existing cover').click()
+        assert event.locator('img.tpb-cover').count() == 0
+        event.get_by_role('button', name='Find official cover').click()
+        event.get_by_role('button', name='Use this cover').click()
+        event.get_by_role('img', name='Superman: Example Event cover').wait_for()
+        event.get_by_role('button', name='Assemble', exact=True).click()
+        event.get_by_role('link', name='Download TPB').wait_for()
+        assert page.eval_on_selector('#tpb-panel', 'p => p.scrollWidth <= p.clientWidth')
         page.get_by_role('button', name='Issues', exact=True).click()
         assert page.locator('#issues-list tr').count() == 1
         assert page.locator('#volume-issues').is_visible()
@@ -134,3 +166,4 @@ if __name__ == '__main__':
         for viewport in (390, 1280):
             smoke(chromium, viewport)
         chromium.close()
+

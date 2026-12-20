@@ -34,7 +34,13 @@ def shelf(db: Cursor, volume_id: int, book_id: Optional[int] = None) -> List[dic
     if not books:
         return []
     tasks, artifacts = jobs(db, books[0]['series_cv']), builds(db, books[0]['series_cv'])
+    selected_covers = {row[0]: dict(width=row[1], height=row[2]) for row in db.execute("""
+        SELECT c.book_id,c.width,c.height FROM tpb_covers c JOIN tpb_books b
+        ON b.id=c.book_id AND b.revision=c.revision AND b.isbn=c.isbn WHERE b.series_cv=?
+    """, (books[0]['series_cv'],))}
     for book in books:
+        if book['id'] in selected_covers:
+            book['cover'] = selected_covers[book['id']]
         if book['id'] in tasks:
             book['job'] = tasks[book['id']]
         if book['id'] in artifacts:
@@ -66,3 +72,4 @@ def manual_book(db: Cursor, volume_id: int, data: dict, *, preview: bool,
         result['id'] = save_book(db, book, book_id, revision)
         result['revision'] = (revision or 0) + 1
     return result
+

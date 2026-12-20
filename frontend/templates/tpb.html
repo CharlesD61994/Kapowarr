@@ -17,6 +17,11 @@
 		<legend>Book Boundaries</legend>
 		<p>Arrange books for this series. The reviewed list replaces the current shelf. Original files stay in place.</p>
 		<ol id="tpb-map-order"></ol>
+		<form id="tpb-isbn-lookup" class="tpb-fields">
+			<label>ISBN-10 or ISBN-13<input id="tpb-lookup-code" inputmode="text" maxlength="40" required></label>
+			<button>Find by ISBN</button>
+		</form>
+		<div id="tpb-isbn-results" aria-live="polite"></div>
 		<form id="tpb-range" class="tpb-fields">
 			<label>Book title<input required maxlength="230" name="bookTitle"></label>
 			<label>Volume (optional)<input type="number" name="volume" min="1" max="999999"></label>
@@ -60,3 +65,4 @@
 	<p>Check sources to verify the pages. Assembly and disassembly keep all originals and write separate CBZ files.</p>
 	<div id="tpb-books"></div>
 </section>
+

@@ -32,6 +32,20 @@ CREATE TABLE IF NOT EXISTS tpb_details (
     position INTEGER NOT NULL,
     metadata TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS tpb_cover_assets (
+    sha TEXT PRIMARY KEY,
+    data BLOB NOT NULL
+);
+CREATE TABLE IF NOT EXISTS tpb_covers (
+    book_id INTEGER NOT NULL REFERENCES tpb_books(id) ON DELETE CASCADE,
+    revision INTEGER NOT NULL,
+    isbn TEXT NOT NULL,
+    sha TEXT NOT NULL REFERENCES tpb_cover_assets(sha),
+    width INTEGER NOT NULL,
+    height INTEGER NOT NULL,
+    source TEXT NOT NULL,
+    PRIMARY KEY(book_id, revision)
+);
 CREATE TABLE IF NOT EXISTS tpb_jobs (
     book_id INTEGER PRIMARY KEY REFERENCES tpb_books(id) ON DELETE CASCADE,
     revision INTEGER NOT NULL,
@@ -174,6 +188,11 @@ def save_book(db: Cursor, book: Definition, book_id: Optional[int] = None,
             """, values + (positive(book_id), positive(revision)))
             if db.rowcount != 1:
                 raise Conflict('Book changed, reload before editing')
+            # Metadata-only or boundary edits retain the selected art for the same ISBN.
+            db.execute('''INSERT INTO tpb_covers(book_id,revision,isbn,sha,width,height,source)
+                          SELECT book_id,revision+1,isbn,sha,width,height,source
+                          FROM tpb_covers WHERE book_id=? AND revision=? AND isbn=?''',
+                       (book_id, revision, book.isbn))
             db.execute('DELETE FROM tpb_members WHERE book_id = ?', (book_id,))
 
         db.executemany("""
@@ -185,3 +204,4 @@ def save_book(db: Cursor, book: Definition, book_id: Optional[int] = None,
         raise
     finally:
         db.execute('RELEASE tpb_save')
+

@@ -124,3 +124,14 @@
 	text-decoration: underline;
 	text-underline-offset: .25rem;
 }
+
+
+#tpb-panel .tpb-cover {
+	max-width: min(100%, 12rem);
+	max-height: 18rem;
+	object-fit: contain;
+	display: block;
+	margin-block: .6rem;
+}
+#tpb-isbn-results article { margin-block: .75rem; }
+#tpb-isbn-results label { display: block; margin: .4rem 0; }

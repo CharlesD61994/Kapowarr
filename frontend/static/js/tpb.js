@@ -67,6 +67,15 @@ function setupTPBs(parent, apiKey) {
 		if (!preview && !busy && (!build || restored))
 			heading.append(button('Edit', () => run(() => edit(book))));
 		entry.append(heading);
+		if (!preview && book.cover) {
+			const image = node('img', '');
+			image.className = 'tpb-cover';
+			image.alt = book.title + ' cover';
+			image.loading = 'lazy';
+			image.src = url_base + '/api' + base + '/' + book.id + '/cover?api_key=' +
+				encodeURIComponent(apiKey) + '&revision=' + book.revision;
+			entry.append(image, node('small', book.cover.width + ' × ' + book.cover.height));
+		}
 		if (book.isbn) entry.append(node('p', 'ISBN ' + book.isbn));
 		const progress = node('progress', '');
 		progress.max = book.issues.length;
@@ -104,6 +113,25 @@ function setupTPBs(parent, apiKey) {
 			} else {
 				actions.append(button('Check sources', () => act('check')),
 					button(build ? 'Recheck archive' : 'Assemble', () => act('assemble')));
+			}
+			if (book.isbn && (!build || restored)) {
+				const coverReview = node('div', '');
+				actions.append(button('Find official cover', () => run(async () => {
+					const response = await sendAPI('POST', base + '/' + book.id + '/cover', apiKey);
+					const {result} = await response.json();
+					const picture = node('img', '');
+					picture.className = 'tpb-cover';
+					picture.alt = 'Candidate cover for ISBN ' + result.isbn;
+					picture.src = 'data:image/jpeg;base64,' + result.jpeg;
+					coverReview.replaceChildren(picture, node('p', result.width + ' × ' + result.height +
+						' · ' + result.quality + ' · ISBN ' + result.isbn),
+						button('Use this cover', () => run(async () => {
+							await sendAPI('PUT', base + '/' + book.id + '/cover', apiKey, {},
+								{revision: result.revision, sha256: result.sha256});
+							await shelf();
+						})), button('Keep existing cover', () => coverReview.replaceChildren()));
+				})));
+				entry.append(coverReview);
 			}
 			entry.append(actions);
 		}
@@ -244,6 +272,8 @@ function setupTPBs(parent, apiKey) {
 		raw.value = text;
 		raw.oninput();
 		showMap(parseMap());
+		el('isbn-results').replaceChildren();
+		el('lookup-code').value = '';
 		el('json').open = false;
 	}
 	el('boundaries').onclick = () => run(async () => {
@@ -280,6 +310,81 @@ function setupTPBs(parent, apiKey) {
 				issue_range: [Number(values.get('first')), Number(values.get('last'))]});
 			showMap(list);
 			event.target.reset();
+		});
+	};
+	// Exact ISBN search is an explicit review step, not a discovery scan.
+	el('isbn-lookup').onsubmit = event => {
+		event.preventDefault();
+		run(async () => {
+			const data = {isbn: el('lookup-code').value};
+			const output = el('isbn-results');
+			output.replaceChildren();
+			const response = await sendAPI('POST', base + '/isbn', apiKey, {}, data);
+			const {result} = await response.json();
+			if (!result.candidates.length) output.append(node('p', 'No exact edition found. Try editing the map manually.'));
+			for (const candidate of result.candidates) {
+				const box = node('article', '');
+				box.append(node('h3', (candidate.volume ? 'Vol. ' + candidate.volume + ' · ' : '') + candidate.title),
+					node('p', [candidate.isbn, candidate.edition, candidate.publisher, candidate.published].filter(Boolean).join(' · ')),
+					node('p', candidate.statement || 'No explicit collected issues found. Use the manual editor.'),
+					node('small', candidate.source));
+				if (!candidate.usable) {
+					box.append(node('p', 'Exact contents or paperback format are not confirmed. No automatic addition.'));
+					output.append(box);
+					continue;
+				}
+				box.append(node('p', 'Confirm the series run for every issue. The catalog order may differ from the printed book.'));
+				const selectors = candidate.refs.map(ref => {
+					const labelNode = node('label', ref.series_name + ' #' + ref.number + (ref.year ? ' (' + ref.year + ')' : ''));
+					const select = node('select', '');
+					select.add(new Option(ref.matches.length ? 'Select the exact run' : 'Not in local catalog', ''));
+					for (const item of ref.matches) select.add(new Option(label(item), item.comicvine_id));
+					if (ref.matches.length === 1) select.value = ref.matches[0].comicvine_id;
+					labelNode.append(select);
+					box.append(labelNode);
+					return select;
+				});
+				const add = button('Add to draft', () => run(() => {
+					const refs = selectors.map((select, i) => candidate.refs[i].matches.find(m => m.comicvine_id === Number(select.value)));
+					if (refs.some(r => !r) || !refs.some(r => r.parent))
+						throw Error('Resolve every issue and confirm at least one issue from this series.');
+					if (new Set(refs.map(r => r.comicvine_id)).size !== refs.length) throw Error('Duplicate issue. Review the list.');
+					const list = parseMap();
+					const existing = list.findIndex(book => book.isbn === candidate.isbn);
+					if (candidate.volume && list.some((b, i) => i !== existing && b.volume === candidate.volume))
+						throw Error('This volume number is already used. Review the existing draft entry first.');
+					const book = {title: candidate.title, volume: candidate.volume, isbn: candidate.isbn,
+						confidence: 'manual', edition: 'paperback', evidence: candidate.source + '\nCatalog lists: ' + candidate.statement,
+						issues: refs.map(r => ({comicvine_id: r.comicvine_id}))};
+					if (candidate.publisher) book.publisher = candidate.publisher;
+					if (/^\d{4}-\d{2}-\d{2}$/.test(candidate.published)) book.published = candidate.published;
+					if (existing >= 0) {
+						if (!window.confirm('Replace this ISBN in the draft? No saved TPB changes until you confirm boundaries.')) return;
+						if (list[existing].book_id) book.book_id = list[existing].book_id;
+						list[existing] = book;
+					} else {
+						// Suggest placement by known parent issue numbers only. Never renumber books.
+						const first = Math.min(...refs.filter(r => r.parent).map(r => Number(r.number)));
+						const pos = list.findIndex(b => {
+							const known = (b.issues || []).map(i => result.parent_numbers[String(i.comicvine_id)])
+								.filter(n => Number.isInteger(n));
+							const start = b.issue_range?.[0] ?? (known.length ? Math.min(...known) : null);
+							return start !== null ? start > first : book.volume && b.volume && b.volume > book.volume;
+						});
+						list.splice(pos < 0 ? list.length : pos, 0, book);
+					}
+					showMap(list);
+					output.replaceChildren(node('p', 'Added to draft. Adjust book order with Up / Down, then preview boundaries.'));
+				}));
+				add.disabled = candidate.refs.some(r => !r.matches.length);
+				box.append(add);
+				output.append(box);
+			}
+			if (result.notices.length) {
+				const details = node('details', '');
+				details.append(node('summary', 'Catalog diagnostics'), ...result.notices.map(n => node('p', n)));
+				output.append(details);
+			}
 		});
 	};
 	el('map-cancel').onclick = () => run(() => {
@@ -348,3 +453,4 @@ function setupTPBs(parent, apiKey) {
 		});
 	};
 }
+

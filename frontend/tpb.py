@@ -1,6 +1,10 @@
 """TPB endpoints registered on the authenticated Kapowarr API."""
 
+from io import BytesIO
+
 from flask import request, send_file
+
+from backend.features.tpb import catalog, covers
 
 from backend.features.tpb.books import Conflict
 from backend.features.tpb.boundaries import boundaries, export_map
@@ -13,6 +17,8 @@ from backend.internals.db import get_db
 def register_tpb(api, auth, return_api):
     base = '/volumes/<int:volume_id>/tpbs'
 
+    @api.route(base + '/isbn', methods=['POST'], defaults={'action': 'isbn'})
+    @api.route(base + '/<int:book_id>/cover', methods=['GET', 'POST', 'PUT'], defaults={'action': 'cover'})
     @api.route(base + '/jobs', methods=['GET'], defaults={'action': 'jobs'})
     @api.route(base + '/assemble', methods=['POST'], defaults={'action': 'assemble'})
     @api.route(base + '/<int:book_id>/<any(check,assemble,disassemble):action>', methods=['POST'])
@@ -27,6 +33,18 @@ def register_tpb(api, auth, return_api):
     def api_tpbs(volume_id, book_id=None, preview=False, mapping=False, action=None, cv=None):
         db = get_db()
         try:
+            if action == 'isbn':
+                data = request.get_json(silent=True)
+                if not isinstance(data, dict) or set(data) != {'isbn'}:
+                    raise ValueError('Enter an ISBN')
+                return return_api(catalog.propose(db, volume_id, data['isbn']))
+            if action == 'cover':
+                if request.method in ('GET', 'HEAD'):
+                    return send_file(BytesIO(covers.current(db, volume_id, book_id)),
+                                     mimetype='image/jpeg', max_age=0), 200
+                if request.method == 'POST':
+                    return return_api(covers.preview(db, volume_id, book_id))
+                return return_api(covers.select(db, volume_id, book_id, request.get_json(silent=True)))
             if action == 'jobs':
                 return return_api(jobs(db, _series(db, volume_id)))
             if action == 'file':
@@ -61,3 +79,4 @@ def register_tpb(api, auth, return_api):
             return return_api({}, str(exc), 400)
         except Conflict as exc:
             return return_api({}, str(exc), 409)
+

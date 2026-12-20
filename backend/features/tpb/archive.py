@@ -300,13 +300,17 @@ def metadata(series, book, labels, count):
     return payload
 
 
-def assemble(root, series, book, sources, refs, progress, staged):
+def assemble(root, series, book, sources, refs, progress, staged, cover=None):
     """Read each issue directly, including slices of a previously built TPB."""
     members, count = [], 0
     if not refs or len(sources) != len(refs) or book.get('confidence') == 'estimated':
         raise ValueError('Incomplete or estimated boundaries')
     with temporary(root) as (path, out):
         with ZipFile(out, 'w', allowZip64=True) as target:
+            if cover is not None:
+                _image(cover, '000001.jpg')
+                target.writestr(ZipInfo('000001.jpg'), cover)
+                count = 1
             for i, (source, ref) in enumerate(zip(sources, refs), 1):
                 entry = source.entries[ref['comicvine_id']]
                 pages = _copy_pages(source, entry, target, count)
@@ -316,7 +320,7 @@ def assemble(root, series, book, sources, refs, progress, staged):
                                     first_page=count + 1, last_page=count + len(pages)))
                 count += len(pages)
                 progress(i)
-            index = index_bytes(members, 0)
+            index = index_bytes(members, int(cover is not None))
             if len(index) > INDEX_LIMIT:
                 raise ValueError('Issue index exceeds safety limit')
             target.writestr(ZipInfo(INDEX), index)
@@ -362,3 +366,4 @@ def recover_issue(root, source, cv):
             sha = checksum(handle)
         install(path, target, sha)
         return sha
+
