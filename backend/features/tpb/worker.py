@@ -1,0 +1,284 @@
+"""Persistent, single-writer TPB operations outside Kapowarr's task handler.
+
+Adapted from Pullbox worker.py, ownership.py and archive.py (Adam and
+contributors, GPL-3.0-or-later). See docs/tpb/PORTING_MAP.md.
+"""
+
+import json
+import logging
+import re
+import sqlite3
+from pathlib import Path
+from threading import Lock, Thread
+from zipfile import BadZipFile
+
+from backend.features.tpb import archive
+from backend.features.tpb.books import Conflict, positive, read_books
+from backend.features.tpb.library import resolve, source_root
+from backend.features.tpb.service import _series
+from backend.features.tpb.storage import (archive_path, db_path, memberships,
+                                          private_root)
+
+_guard = Lock()
+_running = set()
+log = logging.getLogger(__name__)
+
+
+def enqueue(db, volume_id, book_id, action):
+    if action not in ('check', 'assemble', 'disassemble') or (
+            book_id is None and action != 'assemble'):
+        raise ValueError('Unknown TPB action')
+    if book_id is not None:
+        positive(book_id)
+    path = db_path(db)
+    db.execute('SAVEPOINT tpb_enqueue')
+    try:
+        db.execute('UPDATE tpb_jobs SET status=status WHERE 0')
+        books = read_books(db, _series(db, volume_id), book_id)
+        if not books:
+            raise LookupError('No TPBs found')
+        queued = []
+        for book in books:
+            key, rev = book['id'], book['revision']
+            if db.execute("""
+                SELECT 1 FROM tpb_jobs WHERE book_id=? AND status IN ('queued','running')
+            """, (key,)).fetchone():
+                if book_id is not None:
+                    raise Conflict('TPB operation already in progress')
+                continue
+            if action == 'disassemble' and not db.execute("""
+                SELECT 1 FROM tpb_builds WHERE book_id=? AND revision=?
+            """, (key, rev)).fetchone():
+                raise Conflict('No verified assembly to restore')
+            db.execute("""
+                INSERT OR REPLACE INTO tpb_jobs(book_id, revision, action, status, total)
+                VALUES (?, ?, ?, 'queued', ?)
+            """, (key, rev, action, len(book['issues'])))
+            queued.append(key)
+    except BaseException:
+        db.execute('ROLLBACK TO tpb_enqueue')
+        raise
+    finally:
+        db.execute('RELEASE tpb_enqueue')
+    db.connection.commit()
+    _start(path)
+    return {'queued': queued}
+
+
+def resume(db):
+    """Called once during application startup, before accepting requests."""
+    db.execute("UPDATE tpb_jobs SET status='queued', progress=0 WHERE status='running'")
+    db.connection.commit()
+    if db.execute("SELECT 1 FROM tpb_jobs WHERE status='queued'").fetchone():
+        _start(db_path(db))
+
+
+def _start(path):
+    with _guard:
+        if path not in _running:
+            _running.add(path)
+            Thread(target=_drain, args=(path,), name='tpb-worker', daemon=True).start()
+
+
+def _drain(path):
+    con = None
+    try:
+        con = sqlite3.connect(path, timeout=10, isolation_level=None)
+        con.row_factory = sqlite3.Row
+        db = con.cursor()
+        db.execute('PRAGMA foreign_keys=ON')
+        while True:
+            with _guard:
+                row = db.execute("""
+                    SELECT * FROM tpb_jobs WHERE status='queued' ORDER BY book_id LIMIT 1
+                """).fetchone()
+                if not row:
+                    _running.remove(path)
+                    return
+            key = row['book_id']
+            db.execute("UPDATE tpb_jobs SET status='running' WHERE book_id=?", (key,))
+            try:
+                _execute(db, row)
+            except Exception as exc:
+                log.exception('TPB operation failed for book %s', key)
+                message = str(exc) if type(exc) is ValueError else 'Archive operation failed'
+                db.execute("UPDATE tpb_jobs SET status='failed', error=? WHERE book_id=?",
+                           (message[:200], key))
+            else:
+                db.execute("""
+                    UPDATE tpb_jobs SET status='done', progress=total, staged=NULL
+                    WHERE book_id=?
+                """, (key,))
+    except BaseException:
+        with _guard:
+            _running.discard(path)
+        raise
+    finally:
+        if con is not None:
+            con.close()
+
+
+def _select_sources(db, root, ids, progress):
+    """Prefer a unique individual file, then an indexed shared or private CBZ."""
+    items = resolve(db, ids)
+    registered = memberships(db, ids)
+    files = {}
+    ids_by_file = list({fid for item in items.values()
+                        for fid in item['file_ids'] + item['shared_file_ids']})
+    for offset in range(0, len(ids_by_file), 500):
+        batch = ids_by_file[offset:offset + 500]
+        marks = ','.join('?' for _ in batch)
+        for row in db.execute(f"""
+            SELECT f.id, i.comicvine_id, f.filepath, r.folder FROM files f
+            JOIN issues_files m ON f.id=m.file_id JOIN issues i ON i.id=m.issue_id
+            JOIN volumes v ON v.id=i.volume_id JOIN root_folders r ON r.id=v.root_folder
+            WHERE f.id IN ({marks})
+        """, batch):
+            files[row[0], row[1]] = (Path(row[2]), Path(row[3]))
+
+    cache, selected, refs, checks = {}, [], [], []
+    for index, cv in enumerate(ids, 1):
+        item = items[cv]
+        result = dict(comicvine_id=cv, owned=item['owned'], usable=False,
+                      reason='No usable local file')
+        candidates = []
+        for fid in item['file_ids'] + item['shared_file_ids']:
+            path, folder = files[fid, cv]
+            shared = fid in item['shared_file_ids']
+            allowed = source_root(db, fid, str(path), str(folder), shared)
+            if allowed:
+                candidates.append((path, Path(allowed), None if shared else cv, None))
+        for sha in registered.get(cv, {}):
+            candidates.append((archive_path(root, sha), root, None, sha))
+        sources = []
+        for path, folder, individual, expected in candidates:
+            if sources and (individual is None or sources[0].indexed):
+                break
+            try:
+                cache_key = (path, folder, individual, expected)
+                if cache_key not in cache:
+                    cache[cache_key] = archive.inspect_source(path, folder, individual, expected)
+                source = cache[cache_key]
+                if cv not in source.entries:
+                    raise ValueError('ComicVine ID missing from verified index')
+                sources.append(source)
+            except (ValueError, BadZipFile, OSError, KeyError, IndexError, TypeError,
+                    RuntimeError, SyntaxError) as exc:
+                result['reason'] = str(exc)[:150] if type(exc) is ValueError else 'Invalid CBZ'
+        if len(sources) == 1:
+            source = sources[0]
+            selected.append(source)
+            result.update(usable=True, reason='Indexed pages' if source.indexed else 'Individual CBZ')
+            if item['issue_id'] is None:
+                refs.append(source.entries[cv]['kapowarr'])
+            else:
+                refs.append(dict(comicvine_id=cv, issue_id=item['issue_id'],
+                                 series_id=item['volume_id'], number=item['number'],
+                                 series_name=item['series_name'], year=item['year'],
+                                 kind=item['kind']))
+        elif sources:
+            result['reason'] = 'Multiple individual files require review'
+        checks.append(result)
+        progress(index)
+    seen = {}
+    for source, result in zip(selected, [c for c in checks if c['usable']]):
+        identity = tuple(source.version[:2])
+        if not source.indexed and identity in seen:
+            for check in (seen[identity], result):
+                check.update(usable=False, reason='Same unindexed file for several issues')
+        seen[identity] = result
+    return selected, refs, checks
+
+
+def _register(db, job, source, ids):
+    key, rev = job['book_id'], job['revision']
+    if list(source.entries) != ids or archive.stamp(source.path) != source.version:
+        raise ValueError('Published index differs from the book')
+    db.execute('SAVEPOINT tpb_register')
+    try:
+        db.execute("""
+            INSERT INTO tpb_builds(book_id, revision, sha, stamp) VALUES (?, ?, ?, ?)
+            ON CONFLICT(book_id, revision) DO UPDATE SET stamp=excluded.stamp
+        """, (key, rev, source.sha, json.dumps(source.version)))
+        db.executemany("""
+            INSERT OR IGNORE INTO tpb_parts(book_id, revision, issue_cv) VALUES (?, ?, ?)
+        """, ((key, rev, cv) for cv in ids))
+    except BaseException:
+        db.execute('ROLLBACK TO tpb_register')
+        raise
+    finally:
+        db.execute('RELEASE tpb_register')
+
+
+def _execute(db, job):
+    key, rev, action = job['book_id'], job['revision'], job['action']
+    row = db.execute("""
+        SELECT b.series_cv, v.title, d.metadata FROM tpb_books b
+        JOIN volumes v ON v.comicvine_id=b.series_cv
+        LEFT JOIN tpb_details d ON d.book_id=b.id
+        WHERE b.id=? AND b.revision=?
+    """, (key, rev)).fetchone()
+    if not row:
+        raise ValueError('Book or parent series changed')
+    book = read_books(db, row[0], key)[0]
+    book.update(json.loads(row[2] or '{}'))
+    ids = book['issues']
+    root = private_root(db)
+
+    def progress(count):
+        db.execute('UPDATE tpb_jobs SET progress=? WHERE book_id=?', (count, key))
+
+    def staged(sha):
+        if build and build[0] != sha:
+            raise ValueError('Rebuilt archive differs from the registered TPB')
+        # Native scans can run while we read. Check identity, links and shared
+        # status once more before publishing an individual source as one issue.
+        current = resolve(db, ids)
+        for cv, source, ref in zip(ids, sources, refs):
+            if source.indexed:
+                continue
+            file_row = db.execute('SELECT id FROM files WHERE filepath=?',
+                                  (str(source.path),)).fetchone()
+            if (not file_row or file_row[0] not in current[cv]['file_ids']
+                    or current[cv]['issue_id'] != ref['issue_id']
+                    or current[cv]['volume_id'] != ref['series_id']):
+                raise ValueError('Native issue associations changed during assembly')
+        db.execute('UPDATE tpb_jobs SET staged=? WHERE book_id=?', (sha, key))
+
+    if action != 'check':
+        root.mkdir(mode=0o700, exist_ok=True)
+        archive.fsync_directory(root.parent)
+        # A single TPB writer owns this private namespace, also after restart.
+        for path in root.glob('.kapowarr-tpb-*.partial'):
+            if re.fullmatch(r'\.kapowarr-tpb-[0-9a-f]{32}\.partial', path.name) and not path.is_symlink():
+                path.unlink()
+    build = db.execute('SELECT sha FROM tpb_builds WHERE book_id=? AND revision=?',
+                       (key, rev)).fetchone()
+    sha = build[0] if build else job['staged']
+    if (action == 'check' or not sha
+            or (action == 'assemble' and not archive_path(root, sha).exists())):
+        if book.get('confidence') == 'estimated':
+            raise ValueError('Review estimated boundaries before assembly')
+        sources, refs, checks = _select_sources(
+            db, root, ids, progress if action == 'check' else lambda i: None)
+        db.execute('UPDATE tpb_jobs SET checks=? WHERE book_id=?', (json.dumps(checks), key))
+        if not all(c['usable'] for c in checks):
+            raise ValueError('Some issues have no usable source')
+        if action == 'check':
+            return
+        sha = archive.assemble(root, row[1], book, sources, refs, progress, staged)
+
+    # A completed file alone does not establish ownership. Replay this verification
+    # if the process stopped between durable install and database registration.
+    source = archive.inspect_source(archive_path(root, sha), root, expected=sha)
+    _register(db, job, source, ids)
+    if action == 'assemble' and build:
+        db.execute("UPDATE tpb_builds SET recovered='{}' WHERE book_id=? AND revision=?", (key, rev))
+    if action == 'disassemble':
+        recovered = {}
+        for index, cv in enumerate(ids, 1):
+            restored_sha = archive.recover_issue(root, source, cv)
+            recovered[cv] = dict(sha=restored_sha, stamp=archive.stamp(archive_path(root, sha, cv)))
+            progress(index)
+        db.execute('UPDATE tpb_builds SET recovered=? WHERE book_id=? AND revision=?',
+                   (json.dumps(recovered), key, rev))

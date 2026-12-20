@@ -13,6 +13,7 @@ from typing import Dict, Iterable, Optional
 
 from backend.base.definitions import FileConstants
 from backend.features.tpb.books import positive
+from backend.features.tpb.storage import memberships
 
 
 def issue_kind(series: str, number: str, special: Optional[str]) -> str:
@@ -64,6 +65,22 @@ def valid_individual_file(filepath: str, folder: str) -> bool:
                 and path.stat().st_size > 0 and os.access(path, os.R_OK))
     except (OSError, ValueError, RuntimeError):
         return False
+
+
+def source_root(db, file_id, filepath, folder, shared):
+    if valid_individual_file(filepath, folder):
+        return folder
+    if shared:
+        # A crossover archive can reside under another linked series' root.
+        roots = db.execute("""
+            SELECT DISTINCT r.folder FROM issues_files m
+            JOIN issues i ON m.issue_id=i.id JOIN volumes v ON i.volume_id=v.id
+            JOIN root_folders r ON r.id=v.root_folder WHERE m.file_id=?
+        """, (file_id,)).fetchall()
+        for row in roots:
+            if valid_individual_file(filepath, row[0]):
+                return row[0]
+    return None
 
 
 def _coverage(entries: list, number: float) -> str:
@@ -125,7 +142,7 @@ def resolve(db: Cursor, ids: Iterable[int]) -> Dict[int, dict]:
                     file_ids=[], shared_file_ids=[], owned=False,
                     verified_tpb_ids=[])
             item = result[cv]
-            if valid_individual_file(row['filepath'], row['folder']):
+            if source_root(db, row['file_id'], row['filepath'], row['folder'], row['shared']):
                 item['owned'] = True
                 key = 'shared_file_ids' if row['shared'] else 'file_ids'
                 item[key].append(row['file_id'])
@@ -135,4 +152,7 @@ def resolve(db: Cursor, ids: Iterable[int]) -> Dict[int, dict]:
                               series_monitored=None, acquisition='unknown',
                               file_ids=[], shared_file_ids=[], owned=False,
                               verified_tpb_ids=[])
+    for cv, sources in memberships(db, ids).items():
+        result[cv]['verified_tpb_ids'] = sorted(set(sources.values()))
+        result[cv]['owned'] = True
     return result

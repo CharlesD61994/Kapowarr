@@ -47,38 +47,88 @@ function setupTPBs(parent, apiKey) {
 			item.number : 'ComicVine ' + item.comicvine_id;
 	}
 
+	function download(path, text) {
+		const link = node('a', text);
+		link.href = url_base + '/api' + base + path + '?api_key=' + encodeURIComponent(apiKey);
+		link.download = '';
+		link.className = 'tpb-download';
+		return link;
+	}
+
 	function card(book, preview = false) {
 		const entry = node('article', '');
 		const heading = node('div', '');
 		heading.className = 'tpb-row';
 		heading.append(node('h3', (book.volume ? 'Vol. ' + book.volume + ' · ' : '') + book.title));
-		if (!preview) heading.append(button('Edit', () => run(() => edit(book))));
+		const job = book.job;
+		const busy = ['queued', 'running'].includes(job?.status);
+		const build = book.build;
+		const restored = build?.recovered.length === book.issues.length;
+		if (!preview && !busy && (!build || restored))
+			heading.append(button('Edit', () => run(() => edit(book))));
 		entry.append(heading);
 		if (book.isbn) entry.append(node('p', 'ISBN ' + book.isbn));
 		const progress = node('progress', '');
 		progress.max = book.issues.length;
-		progress.value = book.owned_count;
-		progress.setAttribute('aria-label', 'Issues with local files');
-		entry.append(progress, node('p', book.owned_count + ' / ' + progress.max +
-			' with local files · Not assembled'));
+		progress.value = busy ? job.progress : book.owned_count;
+		progress.setAttribute('aria-label', busy ? 'Operation progress' : 'Owned issues');
+		const state = !build ? 'Not assembled' : !build.verified ? 'Archive missing or changed' :
+			restored ? 'Disassembled · TPB kept' : 'Verified TPB';
+		entry.append(progress, node('p', book.owned_count + ' / ' + progress.max + ' owned · ' + state));
+		if (busy) entry.append(node('p', job.action + ' · ' + job.status + ' · ' + job.progress + '/' + job.total));
+		if (job?.error) entry.append(node('p', job.error));
+		const checks = new Map((job?.checks || []).map(check => [check.comicvine_id, check]));
+		if (checks.size) entry.append(node('p', 'Last check · ' +
+			job.checks.filter(c => c.usable).length + ' / ' + progress.max + ' usable'));
 		const list = node('ol', '');
 		for (const item of book.issues) {
 			const line = node('li', '');
-			const state = item.file_ids.length ? 'Local' : item.owned ? 'Shared file' :
-				!item.issue_id ? 'Outside library' : 'No file';
-			line.append(node('span', label(item)), node('small',
-				state + (item.acquisition === 'queued' ? ' · In queue' : '')));
+			const state = item.file_ids.length ? 'Local' : item.verified_tpb_ids.length ? 'In verified TPB' :
+				item.shared_file_ids.length ? 'Shared file' : !item.issue_id ? 'Outside library' : 'No file';
+			const check = checks.get(item.comicvine_id);
+			line.append(node('span', label(item)), node('small', state +
+				(item.acquisition === 'queued' ? ' · In queue' : '') + (check ? ' · ' + check.reason : '')));
+			if (build?.recovered.includes(item.comicvine_id))
+				line.append(download('/' + book.id + '/archive/' + item.comicvine_id, 'Download issue'));
 			list.append(line);
 		}
 		entry.append(list);
+		if (!preview && !busy) {
+			const actions = node('div', '');
+			actions.className = 'tpb-row';
+			const act = action => run(() => start('/' + book.id + '/' + action));
+			if (build?.verified) {
+				actions.append(download('/' + book.id + '/archive', 'Download TPB'));
+				if (restored) actions.append(button('Assemble again', () => act('assemble')));
+				else actions.append(button('Disassemble', () => act('disassemble')));
+			} else {
+				actions.append(button('Check sources', () => act('check')),
+					button(build ? 'Recheck archive' : 'Assemble', () => act('assemble')));
+			}
+			entry.append(actions);
+		}
 		return entry;
 	}
 
+	let refresh;
+	async function start(path) {
+		await sendAPI('POST', base + path, apiKey);
+		await shelf();
+	}
+
 	async function shelf() {
+		clearTimeout(refresh);
 		const {result} = await fetchAPI(base, apiKey);
 		el('books').replaceChildren(...result.map(book => card(book)));
+		const busy = result.some(book => ['queued', 'running'].includes(book.job?.status));
+		el('all').disabled = busy || !result.length;
+		if (busy) refresh = setTimeout(() => {
+			if (form.hidden && el('map').hidden && !el('panel').hidden) run(shelf);
+		}, 1200);
 		if (!result.length) message.textContent = 'No TPBs yet. Add issues from any series in your library.';
 	}
+
+	el('all').onclick = () => run(() => start('/assemble'));
 
 	function toggle(showBooks) {
 		issues.setAttribute('aria-pressed', String(!showBooks));

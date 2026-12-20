@@ -7,6 +7,7 @@ from typing import List, Optional
 from backend.features.tpb.books import (Definition, positive, read_books,
                                         save_book)
 from backend.features.tpb.library import reference_cv, resolve
+from backend.features.tpb.storage import builds, jobs
 
 
 def _series(db: Cursor, volume_id: int) -> int:
@@ -30,6 +31,14 @@ def shelf(db: Cursor, volume_id: int, book_id: Optional[int] = None) -> List[dic
     if book_id is not None and not books:
         raise LookupError('TPB not found')
     items = resolve(db, (cv for book in books for cv in book['issues']))
+    if not books:
+        return []
+    tasks, artifacts = jobs(db, books[0]['series_cv']), builds(db, books[0]['series_cv'])
+    for book in books:
+        if book['id'] in tasks:
+            book['job'] = tasks[book['id']]
+        if book['id'] in artifacts:
+            book['build'] = artifacts[book['id']]
     return [_describe(book, items) for book in books]
 
 
@@ -47,9 +56,9 @@ def manual_book(db: Cursor, volume_id: int, data: dict, *, preview: bool,
                       tuple(reference_cv(db, ref) for ref in refs),
                       data.get('volume'), data.get('isbn', ''))
     items = resolve(db, book.issues)
-    if any(i['issue_id'] is None for i in items.values()):
+    if any(i['issue_id'] is None and not i['verified_tpb_ids'] for i in items.values()):
         raise ValueError('Issue not in the library')
-    if any(i['kind'] in ('tpb', 'hard-cover', 'omnibus') for i in items.values()):
+    if any(i.get('kind') in ('tpb', 'hard-cover', 'omnibus') for i in items.values()):
         raise ValueError('Collection requires a verified issue index')
     result = _describe(asdict(book), items)
     if not preview:

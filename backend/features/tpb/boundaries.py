@@ -11,7 +11,7 @@ from dataclasses import asdict
 from datetime import date
 from sqlite3 import Cursor
 
-from backend.features.tpb.books import Conflict, Definition, positive, read_books, save_book
+from backend.features.tpb.books import Conflict, Definition, positive, read_books, require_editable, save_book
 from backend.features.tpb.library import issue_kind, reference_cv, resolve
 from backend.features.tpb.service import _describe, _series
 
@@ -183,6 +183,7 @@ def boundaries(db: Cursor, volume_id: int, data, token=None) -> dict:
         if old != _existing(db, series_cv) or series_cv != _series(db, volume_id):
             raise Conflict('Book boundaries changed. Preview again')
         for book in removed:
+            require_editable(db, book['id'])
             db.execute('DELETE FROM tpb_books WHERE id=?', (book['id'],))
         for row in rows:
             previous = existing.get(_key(row))

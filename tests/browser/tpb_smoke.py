@@ -1,12 +1,15 @@
 """Local, offline Playwright smoke test. Run from repo root with PYTHONPATH=."""
 
 import json
+from io import BytesIO
+from zipfile import ZipFile
 from pathlib import Path
 from shutil import which
 from tempfile import TemporaryDirectory
 from urllib.parse import urlsplit
 
 from flask import Flask
+from PIL import Image
 from playwright.sync_api import sync_playwright
 
 from backend.internals.db import close_db, get_db, set_db_location, setup_db
@@ -18,7 +21,8 @@ from frontend.ui import ui
 def smoke(browser, width):
     with TemporaryDirectory() as tmp:
         set_db_location(tmp)
-        root = Path(tmp).resolve()
+        root = Path(tmp).resolve() / 'comics'
+        root.mkdir()
         frontend = Path('frontend').resolve()
         app = Flask(__name__, template_folder=str(frontend / 'templates'),
                     static_folder=str(frontend / 'static'))
@@ -35,7 +39,10 @@ def smoke(browser, width):
                 folder = root / title
                 folder.mkdir()
                 path = folder / '1.cbz'
-                path.write_bytes(b'fixture')
+                image = BytesIO()
+                Image.new('RGB', (4, 4), (i, 0, 0)).save(image, 'PNG')
+                with ZipFile(path, 'w') as z:
+                    z.writestr('page.png', image.getvalue())
                 db.execute("""INSERT INTO volumes
                     (id, title, year, comicvine_id, root_folder, folder)
                     VALUES (?, ?, 2023, ?, 1, ?)""", (i, title, i, str(folder)))
@@ -77,10 +84,10 @@ def smoke(browser, width):
         page.select_option('#tpb-series', '2')
         page.click('#tpb-add')
         page.click('#tpb-submit')
-        page.get_by_text('2 / 2 with local files', exact=False).wait_for()
+        page.get_by_text('2 / 2 owned', exact=False).wait_for()
         assert page.eval_on_selector('#tpb-panel', 'p => p.scrollWidth <= p.clientWidth')
         page.click('#tpb-submit')
-        page.click('#tpb-books button')
+        page.get_by_role('button', name='Edit', exact=True).click()
         page.get_by_role('button', name='Up Action Comics', exact=False).click()
         page.click('#tpb-submit')
         page.get_by_text('Save TPB', exact=True).wait_for()
@@ -105,6 +112,14 @@ def smoke(browser, width):
         page.get_by_text('Confirm 1 books').click()
         page.wait_for_selector('#tpb-books li')
         assert page.locator('#tpb-books article').count() == 1
+        page.get_by_role('button', name='Check sources').click()
+        page.get_by_text('2 / 2 usable', exact=False).wait_for()
+        page.click('#tpb-all')
+        page.get_by_role('link', name='Download TPB').wait_for()
+        page.get_by_role('button', name='Disassemble').click()
+        page.get_by_text('Disassembled', exact=False).wait_for()
+        assert page.get_by_role('link', name='Download issue').count() == 2
+        assert page.eval_on_selector('#tpb-panel', 'p => p.scrollWidth <= p.clientWidth')
         page.get_by_role('button', name='Issues', exact=True).click()
         assert page.locator('#issues-list tr').count() == 1
         assert page.locator('#volume-issues').is_visible()

@@ -32,6 +32,33 @@ CREATE TABLE IF NOT EXISTS tpb_details (
     position INTEGER NOT NULL,
     metadata TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS tpb_jobs (
+    book_id INTEGER PRIMARY KEY REFERENCES tpb_books(id) ON DELETE CASCADE,
+    revision INTEGER NOT NULL,
+    action TEXT NOT NULL,
+    status TEXT NOT NULL,
+    progress INTEGER NOT NULL DEFAULT 0,
+    total INTEGER NOT NULL,
+    error TEXT,
+    checks TEXT NOT NULL DEFAULT '[]',
+    staged TEXT
+);
+CREATE TABLE IF NOT EXISTS tpb_builds (
+    book_id INTEGER NOT NULL,
+    revision INTEGER NOT NULL,
+    sha TEXT NOT NULL,
+    stamp TEXT NOT NULL,
+    recovered TEXT NOT NULL DEFAULT '{}',
+    PRIMARY KEY(book_id, revision)
+);
+CREATE TABLE IF NOT EXISTS tpb_parts (
+    book_id INTEGER NOT NULL,
+    revision INTEGER NOT NULL,
+    issue_cv INTEGER NOT NULL,
+    PRIMARY KEY(book_id, revision, issue_cv),
+    FOREIGN KEY(book_id, revision) REFERENCES tpb_builds(book_id, revision)
+);
+CREATE INDEX IF NOT EXISTS tpb_parts_issue ON tpb_parts(issue_cv);
 """
 
 
@@ -108,6 +135,19 @@ def read_books(db: Cursor, series_cv: int, book_id: Optional[int] = None) -> Lis
     return books
 
 
+def require_editable(db, book_id):
+    if db.execute("""
+        SELECT 1 FROM tpb_jobs WHERE book_id=? AND status IN ('queued','running')
+    """, (book_id,)).fetchone():
+        raise Conflict('Wait for the active TPB operation')
+    if db.execute("""
+        SELECT 1 FROM tpb_builds a JOIN tpb_books b
+        ON a.book_id=b.id AND a.revision=b.revision
+        WHERE b.id=? AND a.recovered='{}'
+    """, (book_id,)).fetchone():
+        raise Conflict('Disassemble the current TPB before changing its boundaries')
+
+
 def save_book(db: Cursor, book: Definition, book_id: Optional[int] = None,
               revision: Optional[int] = None) -> int:
     """Keep all writes inside a savepoint. Kapowarr commits on Flask teardown."""
@@ -126,6 +166,7 @@ def save_book(db: Cursor, book: Definition, book_id: Optional[int] = None,
             """, values)
             book_id = db.lastrowid
         else:
+            require_editable(db, book_id)
             db.execute("""
                 UPDATE tpb_books SET title = ?, volume = ?, isbn = ?,
                     revision = revision + 1

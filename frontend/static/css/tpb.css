@@ -117,3 +117,10 @@
 #tpb-map-order span {
 	flex: 1 1 14rem;
 }
+#tpb-panel .tpb-download {
+	display: inline-flex;
+	align-items: center;
+	min-height: 44px;
+	text-decoration: underline;
+	text-underline-offset: .25rem;
+}

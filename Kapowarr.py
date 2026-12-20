@@ -75,7 +75,8 @@ def _main(
     from backend.implementations.external_client_manager import ExternalClients
     from backend.implementations.indexer_client_manager import IndexerClients
     from backend.implementations.query_builder_manager import QueryBuilders
-    from backend.internals.db import set_db_location, setup_db
+    from backend.features.tpb.worker import resume as resume_tpb
+    from backend.internals.db import get_db, set_db_location, setup_db
     from backend.internals.server import Server, StartTypeHandlers
     from backend.internals.settings import Settings
     from backend.internals.status import StatusHandlers
@@ -144,6 +145,7 @@ def _main(
         download_handler.load_downloads()
         task_handler = TaskHandler()
         task_handler.handle_intervals()
+        resume_tpb(get_db())
 
     restart_type = None
     try:

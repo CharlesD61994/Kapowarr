@@ -1,25 +1,43 @@
 """TPB endpoints registered on the authenticated Kapowarr API."""
 
-from flask import request
+from flask import request, send_file
 
 from backend.features.tpb.books import Conflict
 from backend.features.tpb.boundaries import boundaries, export_map
-from backend.features.tpb.service import manual_book, shelf
+from backend.features.tpb.service import _series, manual_book, shelf
+from backend.features.tpb.storage import archive_path, builds, jobs, private_root
+from backend.features.tpb.worker import enqueue
 from backend.internals.db import get_db
 
 
 def register_tpb(api, auth, return_api):
     base = '/volumes/<int:volume_id>/tpbs'
 
+    @api.route(base + '/jobs', methods=['GET'], defaults={'action': 'jobs'})
+    @api.route(base + '/assemble', methods=['POST'], defaults={'action': 'assemble'})
+    @api.route(base + '/<int:book_id>/<any(check,assemble,disassemble):action>', methods=['POST'])
+    @api.route(base + '/<int:book_id>/archive', methods=['GET'], defaults={'action': 'file'})
+    @api.route(base + '/<int:book_id>/archive/<int:cv>', methods=['GET'], defaults={'action': 'file'})
     @api.route(base + '/boundaries', methods=['GET', 'POST', 'PUT'],
                defaults={'mapping': True})
     @api.route(base, methods=['GET', 'POST'])
     @api.route(base + '/preview', methods=['POST'], defaults={'preview': True})
     @api.route(base + '/<int:book_id>', methods=['GET', 'PUT'])
     @auth
-    def api_tpbs(volume_id, book_id=None, preview=False, mapping=False):
+    def api_tpbs(volume_id, book_id=None, preview=False, mapping=False, action=None, cv=None):
         db = get_db()
         try:
+            if action == 'jobs':
+                return return_api(jobs(db, _series(db, volume_id)))
+            if action == 'file':
+                build = builds(db, _series(db, volume_id)).get(book_id)
+                if not build or not (build['verified'] if cv is None else cv in build['recovered']):
+                    raise LookupError('No verified archive')
+                path = archive_path(private_root(db), build['sha256'], cv)
+                return send_file(path, as_attachment=True, download_name=(
+                    f'tpb-{book_id}.cbz' if cv is None else f'issue-{cv}.cbz')), 200
+            if action:
+                return return_api(enqueue(db, volume_id, book_id, action), code=202)
             if mapping:
                 if request.method in ('GET', 'HEAD'):
                     return return_api(export_map(db, volume_id))

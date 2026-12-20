@@ -27,3 +27,11 @@ Prochaine étape fonctionnelle, Boundaries et JSON Pullbox. Préserver book_id e
 ## Étape 4 validée
 
 Depuis TPBs, Boundaries édite la liste de lecture de la série. Ajouter une plage inclusive ou modifier le JSON, vérifier les ajouts, changements et retraits, puis confirmer. Import JSON et Export JSON utilisent le format Pullbox. Les anciennes clés locales sans CV exigent une correction. backend/features/tpb/boundaries.py et books.py, frontend/tpb.py, templates/tpb.html, static/js/tpb.js et static/css/tpb.css portent le changement. 31 tests Python réussis, parcours Chromium à 390 et 1280 px réussi, y compris export, ajout de plage et réimport. Prochaine étape, produire des CBZ réversibles en dehors des racines natives.
+
+## Étape 5 validée localement
+
+Étape 4 poussée dans d1b7ef5, workflow 50642310605 réussi. Le parcours de la fiche continue par Check sources → Assemble ou Assemble all → Download TPB → Disassemble → Download issue. Les opérations sont asynchrones. Les originaux restent à leur place. Dans Docker, les nouveaux fichiers se trouvent sous /app/db/tpb. Sauvegarder ce dossier avec SQLite.
+
+Nouveaux services archive.py, storage.py et worker.py dans backend/features/tpb. Les adaptations de books.py, boundaries.py, library.py et service.py intègrent stockage, surveillance des révisions et résolution. Kapowarr.py reprend les tâches au démarrage. frontend/tpb.py et les composants TPB affichent les résultats individuels et le lot. Pillow est ajouté dans requirements.txt. Voir TESTING.md pour les 45 tests, dont 14 spécifiques à l'assemblage et le parcours Chromium supplémentaire. Les essais d'interruption simulent la reprise, sans suppression des fichiers de bibliothèque.
+
+Arrêt demandé après les étapes 4 et 5. Aucune activation en production, aucun travail sur la découverte, les couvertures ou Komga. Lors d'une prochaine mission, vérifier le dernier run de la branche et lire KNOWN_ISSUES.md avant l'étape 6.

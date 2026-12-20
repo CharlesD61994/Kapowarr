@@ -45,3 +45,7 @@ Dans les paramètres Actions du dépôt, définir les secrets TPB_COOLIFY_WEBHOO
 1. Désactiver le webhook, arrêter l'instance et sauvegarder hors des volumes de test la base, les fichiers WAL éventuels, les données et la configuration. Avant chaque migration, conserver une sauvegarde restaurable de la version précédente.
 2. Dans la ressource de test, épingler exceptionnellement l'image à ghcr.io/charlesd61994/kapowarr-tpb:sha-<SHA complet validé> ou à ghcr.io/charlesd61994/kapowarr-tpb@sha256:<digest>. Vérifier la compatibilité du schéma et restaurer la sauvegarde correspondante si nécessaire. Ne jamais ouvrir simultanément la même base avec deux versions.
 3. Redéployer, contrôler System → Status, les associations et la vue TPBs. Après correction validée, remettre dev et, si souhaité, réactiver le webhook.
+
+## Stockage des étapes 4 et 5
+
+Le Compose ci-dessus conserve les recueils et les issues reconstruites sous /app/db/tpb dans le volume de test persistant. Ne pas ajouter ce dossier comme racine de bibliothèque. Prévoir un système de fichiers qui accepte les liens physiques et de la place pour les originaux, le TPB, les restitutions et la sortie temporaire en cours. Sauvegarder ensemble, service arrêté, le répertoire tpb et la base. Une sauvegarde SQLite seule ne contient pas les CBZ. Ne jamais partager cette base entre deux instances actives.

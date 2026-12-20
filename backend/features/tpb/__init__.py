@@ -1,1 +1,1 @@
-"""Manual TPB definitions. No acquisition, file writes or startup workers."""
+"""Ordered TPB definitions and reversible private builds using native issue sources."""
