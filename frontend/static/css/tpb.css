@@ -81,7 +81,7 @@
 #tpb-books {
 	display: grid;
 	grid-template-columns: minmax(0, 1fr);
-	gap: 1rem;
+	gap: .65rem;
 	margin-top: 1.15rem;
 }
 #tpb-map details, #tpb-map-review article {
@@ -294,7 +294,7 @@
 	border: 0;
 }
 #volume-issues .issues-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
-#volume-issues #issues-list { display: grid; gap: .8rem; }
+#volume-issues #issues-list { display: grid; gap: .5rem; }
 #volume-issues #issues-list tr:not([hidden]) {
 	display: grid;
 	grid-template-areas: "monitor number status" "monitor title title" ". date actions";
