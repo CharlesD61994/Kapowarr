@@ -345,6 +345,7 @@ def setup_db_adapters_and_converters() -> None:
 def setup_db() -> None:
     """Setup the default config and database connection and tables"""
     from backend.features.tasks import insert_task_intervals
+    from backend.features.tpb.books import SCHEMA as TPB_SCHEMA
     from backend.internals.db_migration import DatabaseMigrationHandler
     from backend.internals.settings import Settings
 
@@ -365,6 +366,7 @@ def setup_db() -> None:
         DatabaseMigrationHandler.on_first_startup()
 
     DatabaseMigrationHandler.migrate()
+    cursor.executescript(TPB_SCHEMA)
 
     # Generate api key
     if not settings_values.api_key:

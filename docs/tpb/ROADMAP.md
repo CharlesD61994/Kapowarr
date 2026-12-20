@@ -1,7 +1,7 @@
 # Feuille de route
 
 1. Audit et architecture terminés. Voir PORTING_MAP.md.
-2. Prochaine étape, schéma et services isolés.
+2. Schéma et stockage versionné terminés et testés.
 3. Résolution globale et création manuelle multisérie.
 4. Book Boundaries, aperçu et import/export des JSON Pullbox.
 5. Assemblage individuel et groupé, index réversible, vérification, reprise et désassemblage sans retrait des originaux.

@@ -84,4 +84,4 @@ G est un ancêtre de O à 16 commits d'écart. Les dix fichiers ciblés y ont le
 
 ## Portages effectifs
 
-Audit initial uniquement. Inscrire ici les adaptations à chaque étape.
+* backend/features/tpb/books.py adapte le modèle de P et porte Book.isbn_checksum (maps.py) sans Pydantic. Deux tables normalisées, références CV et révision par recueil. Tests dans tests/Tbackend/features/tpb_books.py.
