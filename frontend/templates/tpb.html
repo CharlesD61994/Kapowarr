@@ -1,10 +1,6 @@
-<div id="tpb-tabs" role="group" aria-label="Volume view">
-	<button type="button" aria-controls="volume-issues" aria-pressed="true">Issues</button>
-	<button type="button" aria-controls="tpb-panel" aria-pressed="false">TPBs</button>
-</div>
-<section id="tpb-panel" aria-label="Trade paperbacks" hidden>
+<section id="tpb-panel" aria-label="Trade paperbacks">
 	<div class="tpb-row" id="tpb-actions">
-		<h2>Trade paperbacks</h2>
+		<h2 id="tpb-heading">TPBs</h2>
 		<button id="tpb-boundaries">Boundaries</button>
 		<button id="tpb-import">Import JSON</button>
 		<input id="tpb-file" type="file" accept=".json,application/json" hidden>
@@ -62,7 +58,6 @@
 			</div>
 		</fieldset>
 	</form>
-	<p>Check sources to verify the pages. Assembly and disassembly keep all originals and write separate CBZ files.</p>
 	<div id="tpb-books"></div>
 </section>
 

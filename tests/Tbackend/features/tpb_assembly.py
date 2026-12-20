@@ -3,6 +3,11 @@
 import hashlib
 import json
 import os
+import platform
+import subprocess
+import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import stat
 import time
 from io import BytesIO
@@ -92,6 +97,69 @@ class AssemblyTests(LibraryFixture):
         self.assertEqual(len(list(self.output.glob('*.cbz'))), 3)
         self.assertEqual(self.db.execute('SELECT COUNT(*) FROM issues_files').fetchone()[0], 3)
         self.request('PUT', '/1', dict(self.draft, revision=1))
+
+    @unittest.skipUnless(platform.system() == 'Linux' and platform.machine() == 'x86_64',
+                         'Uses the same bundled Linux RAR encoder as Kapowarr')
+    def test_real_compressed_cbr_and_cbz_assemble_without_conversion(self):
+        rar = Path(__file__).resolve().parents[3] / 'backend/lib/rar_linux_64'
+        # Use real RAR4 and RAR5 archives, including a compressed solid RAR5.
+        cbr = self.paths[0].with_suffix('.cbr')
+        with TemporaryDirectory() as temp:
+            folder = Path(temp)
+            (folder / 'p').mkdir()
+            (folder / 'p/10.png').write_bytes(self.pages[1])
+            (folder / 'p/2.png').write_bytes(self.pages[0])
+            (folder / 'ComicInfo.xml').write_bytes(self.xml)
+            for version in ('-ma4', '-ma5'):
+                cbr.unlink(missing_ok=True)
+                subprocess.run([str(rar), 'a', version, '-m5', '-s', '-idq', '-ep1',
+                                str(cbr), 'p', 'ComicInfo.xml'], cwd=folder, check=True,
+                               capture_output=True, timeout=30)
+                source = archive.inspect_source(cbr, self.root, cv=501)
+                self.assertEqual(source.entries[501]['original_count'], 2)
+            # Retain the original CBR and update only the test fixture's native association.
+        original = cbr.read_bytes()
+        self.db.execute('UPDATE files SET filepath=?, size=? WHERE id=1', (str(cbr), len(original)))
+        self.db.connection.commit()
+        checks = self.run_job('check')['checks']
+        self.assertTrue(all(c['usable'] for c in checks), checks)
+        self.assertIn('CBR', checks[0]['reason'])
+        self.run_job('assemble')
+        with ZipFile(BytesIO(self.download())) as z:
+            self.assertEqual([z.read(f'{i:06d}.png') for i in range(1, 4)], self.pages)
+        self.run_job('disassemble')
+        with ZipFile(BytesIO(self.download('/501'))) as z:
+            self.assertEqual(z.read('ComicInfo.xml'), self.xml)
+            self.assertEqual([z.read(f'{i:06d}.png') for i in (1, 2)], self.pages[:2])
+        self.assertEqual(cbr.read_bytes(), original)
+        self.assertEqual(self.paths[1].read_bytes(), self.originals[1])
+
+    def test_real_cb7_source(self):
+        from libarchive import file_writer
+
+        cb7 = self.paths[1].with_suffix('.cb7')
+        with file_writer(str(cb7), '7zip') as archive_out:
+            archive_out.add_file_from_memory('page.png', len(self.pages[2]), self.pages[2])
+        self.assertEqual(archive.inspect_source(cb7, self.root, cv=502).entries[502]['original_count'], 1)
+        original = cb7.read_bytes()
+        self.db.execute('UPDATE files SET filepath=?, size=? WHERE id=2', (str(cb7), len(original)))
+        self.db.connection.commit()
+        self.run_job('assemble')
+        with ZipFile(BytesIO(self.download())) as z:
+            self.assertEqual([z.read(f'{i:06d}.png') for i in range(1, 4)], self.pages)
+        self.assertEqual(cb7.read_bytes(), original)
+
+    def test_zip_inside_cbr_and_precise_unsupported_source(self):
+        mislabeled = self.paths[1].with_suffix('.cbr')
+        mislabeled.write_bytes(self.originals[1])
+        self.assertEqual(archive.inspect_source(mislabeled, self.root, cv=502).entries[502]['original_count'], 1)
+        pdf = self.paths[1].with_suffix('.pdf')
+        pdf.write_bytes(b'%PDF-1.7')
+        with self.assertRaisesRegex(ValueError, 'Unsupported source format: .pdf'):
+            archive.inspect_source(pdf, self.root, cv=502)
+        mislabeled.write_bytes(b'Not an archive')
+        with self.assertRaisesRegex(ValueError, 'Invalid comic archive signature'):
+            archive.inspect_source(mislabeled, self.root, cv=502)
 
     def test_shared_without_index_owned_but_not_usable(self):
         self.db.execute('INSERT INTO issues_files VALUES (1,2,0)')
@@ -264,3 +332,4 @@ class AssemblyTests(LibraryFixture):
             job = self.run_job('assemble', key=2, status='failed')
         self.assertIn('estimated', job['error'])
         self.assertFalse(list(self.output.glob('*.cbz')))
+

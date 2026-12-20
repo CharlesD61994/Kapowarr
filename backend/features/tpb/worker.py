@@ -165,11 +165,11 @@ def _select_sources(db, root, ids, progress):
                 sources.append(source)
             except (ValueError, BadZipFile, OSError, KeyError, IndexError, TypeError,
                     RuntimeError, SyntaxError) as exc:
-                result['reason'] = str(exc)[:150] if type(exc) is ValueError else 'Invalid CBZ'
+                result['reason'] = str(exc)[:150] if type(exc) is ValueError else 'Invalid comic archive'
         if len(sources) == 1:
             source = sources[0]
             selected.append(source)
-            result.update(usable=True, reason='Indexed pages' if source.indexed else 'Individual CBZ')
+            result.update(usable=True, reason='Indexed pages' if source.indexed else 'Individual ' + source.path.suffix.lstrip('.').upper())
             if item['issue_id'] is None:
                 refs.append(source.entries[cv]['kapowarr'])
             else:

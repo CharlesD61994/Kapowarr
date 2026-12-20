@@ -55,6 +55,10 @@ def smoke(browser, width):
                 db.execute('INSERT INTO files VALUES (?, ?, 7)', (i, str(path)))
                 db.execute('INSERT INTO issues_files VALUES (?, ?, 0)', (i, i))
 
+            db.execute("""INSERT INTO issues
+                (id, comicvine_id, volume_id, issue_number, calculated_issue_number, monitored)
+                VALUES (3, 503, 1, '2', 2, 0)""")
+
         client = app.test_client()
 
         product = dict(title='Superman: Example Event', isbn='9780306406157', publisher='DC Comics',
@@ -90,10 +94,12 @@ def smoke(browser, width):
             localStorage.kapowarr = JSON.stringify({api_key: '%s', last_login: Date.now()/1000});
         """ % key)
         page.goto('http://fixture.test/volumes/1')
-        page.get_by_role('button', name='TPBs', exact=True).click()
-        page.get_by_text('No TPBs yet.', exact=False).wait_for()
+        page.get_by_text('No TPBs yet.', exact=True).wait_for()
+        assert page.locator('#volume-issues').is_visible()
+        assert page.locator('#issues-list tr[data-id="1"]').is_visible()
         page.click('#tpb-new')
         page.fill('#tpb-title', 'Crossroads')
+        page.select_option('#tpb-issue', '501')
         page.click('#tpb-add')
         page.select_option('#tpb-series', '2')
         page.click('#tpb-add')
@@ -106,8 +112,18 @@ def smoke(browser, width):
         page.click('#tpb-submit')
         page.get_by_text('Save TPB', exact=True).wait_for()
         page.click('#tpb-submit')
-        page.wait_for_selector('#tpb-books li')
-        assert 'Action Comics' in page.locator('#tpb-books li').first.inner_text()
+        card = page.locator('#tpb-books article').filter(has_text='Crossroads')
+        card.wait_for()
+        assert not page.locator('#issues-list tr[data-id="1"]').is_visible()
+        assert page.locator('#issues-list tr[data-id="3"]').is_visible()
+        assert page.locator('#tpb-uncollected').is_visible()
+        assert not card.locator('ol').is_visible()
+        card.get_by_role('button', name='Show issues in Crossroads').click()
+        assert card.locator('ol').is_visible()
+        assert 'Action Comics' in card.locator('li').first.inner_text()
+        card.get_by_role('button', name='Hide issues in Crossroads').click()
+        assert not card.locator('ol').is_visible()
+
         with page.expect_download() as exported:
             page.click('#tpb-export')
         portable = json.loads(exported.value.path().read_text())
@@ -124,15 +140,21 @@ def smoke(browser, width):
         page.click('#tpb-map-submit')
         page.get_by_text('Remove from shelf · Second').wait_for()
         page.get_by_text('Confirm 1 books').click()
-        page.wait_for_selector('#tpb-books li')
+        page.wait_for_selector('#tpb-books article')
         assert page.locator('#tpb-books article').count() == 1
         page.get_by_role('button', name='Check sources').click()
         page.get_by_text('2 / 2 usable', exact=False).wait_for()
-        page.click('#tpb-all')
-        page.get_by_role('link', name='Download TPB').wait_for()
+        card.get_by_role('button', name='Assemble', exact=True).click()
+        card.get_by_role('link', name='Download TPB').wait_for()
+        assert card.locator('.tpb-chevron').count() == 0
+        assert card.locator('ol').count() == 0
+        assert not page.locator('#issues-list tr[data-id="1"]').is_visible()
+
         page.get_by_role('button', name='Disassemble').click()
         page.get_by_text('Disassembled', exact=False).wait_for()
-        assert page.get_by_role('link', name='Download issue').count() == 2
+        assert card.locator('.tpb-chevron').count() == 1
+        assert card.locator('ol').is_visible()
+        assert card.get_by_role('link', name='Download issue').count() == 2
         assert page.eval_on_selector('#tpb-panel', 'p => p.scrollWidth <= p.clientWidth')
         page.click('#tpb-boundaries')
         page.fill('#tpb-lookup-code', '0-306-40615-2')
@@ -145,15 +167,17 @@ def smoke(browser, width):
         event = page.locator('#tpb-books article').filter(has_text='Superman: Example Event')
         event.get_by_role('button', name='Find official cover').click()
         event.get_by_role('button', name='Keep existing cover').click()
-        assert event.locator('img.tpb-cover').count() == 0
+        assert event.locator('img.tpb-thumbnail').count() == 0
         event.get_by_role('button', name='Find official cover').click()
         event.get_by_role('button', name='Use this cover').click()
         event.get_by_role('img', name='Superman: Example Event cover').wait_for()
         event.get_by_role('button', name='Assemble', exact=True).click()
         event.get_by_role('link', name='Download TPB').wait_for()
         assert page.eval_on_selector('#tpb-panel', 'p => p.scrollWidth <= p.clientWidth')
-        page.get_by_role('button', name='Issues', exact=True).click()
-        assert page.locator('#issues-list tr').count() == 1
+        assert event.locator('.tpb-chevron').count() == 0
+        assert event.locator('ol').count() == 0
+        assert page.locator('#issues-list tr[data-id="3"]').is_visible()
+        assert not page.locator('#issues-list tr[data-id="1"]').is_visible()
         assert page.locator('#volume-issues').is_visible()
         assert not errors, errors
         print('Passed', width)

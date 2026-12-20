@@ -987,6 +987,7 @@ usingApiKey()
 	socket.on(
 		'downloaded_status',
 		data => {
+			window.dispatchEvent(new Event('kapowarr:issues-updated'));
 			if (data.volume_id !== volume_id)
 				return;
 			data.downloaded_issues.forEach(
@@ -1016,3 +1017,4 @@ document.querySelector('#submit-match-issues').onclick = e => processIssueMatch(
 
 document.querySelector('#edit-form').action = 'javascript:editVolume();';
 document.querySelector('#delete-form').action = 'javascript:deleteVolume();';
+

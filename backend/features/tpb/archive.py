@@ -12,6 +12,10 @@ import hashlib
 import io
 import json
 import os
+import platform
+import shutil
+import subprocess
+import zlib
 import re
 import stat
 import uuid
@@ -19,7 +23,9 @@ import xml.etree.ElementTree as ET
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from zipfile import ZIP_DEFLATED, ZIP_STORED, ZipFile, ZipInfo
+from tempfile import TemporaryDirectory, TemporaryFile
+from threading import Timer
+from zipfile import ZIP_DEFLATED, ZIP_STORED, ZipFile, ZipInfo, is_zipfile
 
 from PIL import Image
 
@@ -32,6 +38,10 @@ INDEX = 'Pullbox.json'
 XML = 'ComicInfo.xml'
 SUFFIXES = {'.jpg', '.jpeg', '.png', '.gif', '.webp'}
 Record = dict
+SOURCE_SUFFIXES = {'.cbz', '.zip', '.cbr', '.rar', '.cb7', '.7z', '.7zip'}
+RAR4 = b'Rar!\x1a\x07\x00'
+RAR5 = b'Rar!\x1a\x07\x01\x00'
+SEVEN_ZIP = b'7z\xbc\xaf\x27\x1c'
 
 
 def stamp(path: Path) -> list[int]:
@@ -120,6 +130,150 @@ def install(path, target, sha):
             raise ValueError('Destination contains a different file')
     path.unlink()
     fsync_directory(target.parent)
+
+
+def _safe_member_name(name):
+    if (not isinstance(name, str) or not name or len(name) > 1024
+            or any(c in name for c in ('\\', ':', '\x00'))
+            or any(p in ('', '.', '..') for p in name.rstrip('/').split('/'))):
+        raise ValueError('Unsafe archive member path')
+    return name.rstrip('/').split('/')
+
+
+def _rar4_solid_zip(handle, temp):
+    """libarchive cannot read RAR4 solid data. Use Kapowarr's own RAR binary
+    to stream the validated archive to stdout, never to extract paths.
+    """
+    import rarfile
+
+    if platform.system() != 'Linux' or platform.machine() != 'x86_64':
+        raise ValueError('Solid RAR4 requires Kapowarr’s Linux RAR reader')
+    executable = Path(__file__).resolve().parents[2] / 'lib/rar_linux_64'
+    if not executable.is_file():
+        raise ValueError('Kapowarr RAR reader is missing')
+    with TemporaryDirectory(prefix='kapowarr-tpb-rar-') as directory:
+        snapshot = Path(directory) / 'source.rar'
+        handle.seek(0)
+        with snapshot.open('xb') as out:
+            shutil.copyfileobj(handle, out, length=1024**2)
+        try:
+            with rarfile.RarFile(snapshot, errors='strict') as incoming:
+                if not incoming.is_solid() or incoming.needs_password() or len(incoming.volumelist()) != 1:
+                    raise ValueError('Encrypted or multipart RAR files are not supported')
+                members, seen, total = [], set(), 0
+                for index, item in enumerate(incoming.infolist(), 1):
+                    name = item.filename
+                    parts = _safe_member_name(name)
+                    key = name.rstrip('/').casefold()
+                    if (index > MAX_PAGES + 1000 or key in seen or item.is_symlink() or item.file_redir
+                            or item.flags & (rarfile.RAR_FILE_SPLIT_BEFORE | rarfile.RAR_FILE_SPLIT_AFTER)
+                            or not (item.is_dir() or item.is_file())):
+                        raise ValueError('Unsafe, duplicate or excessive RAR members')
+                    seen.add(key)
+                    if item.is_dir():
+                        continue
+                    size = item.file_size
+                    total += size
+                    if not 0 < size <= PAGE_LIMIT or total > MAX_BYTES or item.CRC is None:
+                        raise ValueError('RAR member size or CRC invalid')
+                    if Path(name).suffix.lower() not in SUFFIXES and name != INDEX and parts[-1].casefold() != XML.lower():
+                        raise ValueError('Unsupported archive sidecar')
+                    members.append(item)
+            temp.seek(0)
+            temp.truncate()
+            with ZipFile(temp, 'w', allowZip64=True) as target, subprocess.Popen(
+                    [str(executable), 'p', '-inul', '-p-', str(snapshot)],
+                    stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as process:
+                # One pass through solid data; abort a stalled reader. Independently check every CRC.
+                timer = Timer(180, process.kill)
+                timer.daemon = True
+                timer.start()
+                try:
+                    for item in members:
+                        remaining, crc = item.file_size, 0
+                        with target.open(ZipInfo(item.filename), 'w', force_zip64=True) as out:
+                            while remaining:
+                                data = process.stdout.read(min(remaining, 1024**2))
+                                if not data:
+                                    raise ValueError('Incomplete RAR member')
+                                remaining -= len(data)
+                                crc = zlib.crc32(data, crc)
+                                out.write(data)
+                        if crc != item.CRC:
+                            raise ValueError('RAR member CRC mismatch')
+                    if process.stdout.read(1) or process.wait(timeout=5) != 0:
+                        raise ValueError('RAR reader returned unexpected data')
+                finally:
+                    timer.cancel()
+                    if process.poll() is None:
+                        process.kill()
+        except (rarfile.Error, subprocess.SubprocessError) as exc:
+            raise ValueError('RAR4 solid archive could not be read') from exc
+
+
+@contextmanager
+def _source_zip(handle):
+    """Read real ZIP/RAR/7z by signature; never extract into the library.
+
+    Libarchive streams RAR/7z to a private anonymous ZIP only for the duration
+    of the check/copy. Header, expanded-size, entry type and actual byte
+    limits are checked before accepting any member. The original file is
+    still pinned by _open_library_file for the entire operation.
+    """
+    handle.seek(0)
+    magic = handle.read(8)
+    handle.seek(0)
+    if is_zipfile(handle):
+        handle.seek(0)
+        with ZipFile(handle) as z:
+            yield z
+        return
+    if not magic.startswith((RAR4, RAR5, SEVEN_ZIP)):
+        raise ValueError('Invalid comic archive signature (expected ZIP, RAR or 7z)')
+    try:
+        from libarchive import stream_reader
+        from libarchive.exception import ArchiveError
+    except ImportError as exc:
+        raise ValueError('RAR/7z reader unavailable in this installation') from exc
+    with TemporaryFile(mode='w+b') as temp:
+        handle.seek(0)
+        seen, expanded = set(), 0
+        try:
+            with stream_reader(handle, filter_name='none') as incoming, ZipFile(temp, 'w', allowZip64=True) as target:
+                for index, item in enumerate(incoming, 1):
+                    name = item.pathname
+                    parts = _safe_member_name(name)
+                    key = name.rstrip('/').casefold()
+                    if index > MAX_PAGES + 1000 or key in seen or item.islnk or not (item.isdir or item.isfile):
+                        raise ValueError('Unsafe, duplicate or excessive archive members')
+                    seen.add(key)
+                    if item.isdir:
+                        continue
+                    size = item.size
+                    if not isinstance(size, int) or not 0 < size <= PAGE_LIMIT:
+                        raise ValueError('Archive member size limit exceeded')
+                    expanded += size
+                    if expanded > MAX_BYTES:
+                        raise ValueError('Expanded archive exceeds size limit')
+                    if Path(name).suffix.lower() not in SUFFIXES and name != INDEX and parts[-1].casefold() != XML.lower():
+                        raise ValueError('Unsupported archive sidecar')
+                    actual = 0
+                    with target.open(ZipInfo(name), 'w', force_zip64=True) as out:
+                        for block in item.get_blocks(block_size=1024**2):
+                            actual += len(block)
+                            if actual > size:
+                                raise ValueError('Archive member exceeds declared size')
+                            out.write(block)
+                    if actual != size:
+                        raise ValueError('Incomplete archive member')
+        except ArchiveError as exc:
+            if magic.startswith(RAR4) and 'solid archive support unavailable' in str(exc).lower():
+                _rar4_solid_zip(handle, temp)
+            else:
+                raise ValueError('RAR/7z file is damaged, encrypted or unsupported') from exc
+        temp.seek(0)
+        with ZipFile(temp) as z:
+            yield z
 
 
 def _image_members(z):
@@ -239,13 +393,15 @@ class Source:
 def inspect_source(path, root, cv=None, expected=None):
     """A shared archive can only supply verified, separately indexed pages."""
     version = stamp(path)
-    if path.suffix.lower() not in ('.cbz', '.zip') or version[2] > MAX_BYTES:
-        raise ValueError('Unsupported source format or size')
+    if path.suffix.lower() not in SOURCE_SUFFIXES:
+        raise ValueError(f'Unsupported source format: {path.suffix or "no extension"}')
+    if version[2] > MAX_BYTES:
+        raise ValueError('Source exceeds 16 GiB size limit')
     with _open_library_file(path, root) as handle:
         sha = checksum(handle)
         if expected is not None and expected != sha:
             raise ValueError('Archive checksum changed')
-        with ZipFile(handle) as z:
+        with _source_zip(handle) as z:
             names, meta = _image_members(z)
             if INDEX in meta:
                 if XML not in meta:
@@ -269,7 +425,7 @@ def _copy_pages(source, entry, target, offset):
     result = []
     if stamp(source.path) != source.version:
         raise ValueError('Source changed after verification')
-    with _open_library_file(source.path, source.root) as handle, ZipFile(handle) as z:
+    with _open_library_file(source.path, source.root) as handle, _source_zip(handle) as z:
         for i, page in enumerate(entry['pages'], offset + 1):
             data = z.read(page['member'])
             if (i > MAX_PAGES or target.fp.tell() + len(data) > MAX_BYTES

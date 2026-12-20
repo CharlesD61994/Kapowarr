@@ -1,18 +1,4 @@
-#tpb-tabs {
-	display: flex;
-	padding-inline: clamp(1rem, 3.75vw, 2rem);
-}
-#tpb-tabs button {
-	padding: .8rem 1.3rem;
-	color: inherit;
-	font: inherit;
-	border-bottom: 3px solid transparent;
-}
-#tpb-tabs [aria-pressed="true"] {
-	border-color: var(--accent-color);
-	font-weight: 700;
-}
-#volume-issues[hidden], #tpb-panel [hidden], #tpb-panel[hidden] {
+#volume-issues[hidden], #issues-list tr[hidden], #tpb-panel [hidden], #tpb-panel[hidden], #tpb-uncollected[hidden] {
 	display: none;
 }
 #tpb-panel {
@@ -94,7 +80,7 @@
 }
 #tpb-books {
 	display: grid;
-	grid-template-columns: repeat(auto-fill, minmax(min(100%, 22rem), 1fr));
+	grid-template-columns: minmax(0, 1fr);
 	gap: 1rem;
 	margin-top: 1rem;
 }
@@ -135,3 +121,71 @@
 }
 #tpb-isbn-results article { margin-block: .75rem; }
 #tpb-isbn-results label { display: block; margin: .4rem 0; }
+
+/* A single reading-order shelf on the series page, followed by ungrouped issues. */
+#tpb-uncollected {
+	padding: .5rem clamp(1rem, 3.75vw, 2rem);
+	background: var(--background-color);
+	color: var(--text-color);
+	font-size: 1.15rem;
+}
+#tpb-panel #tpb-actions {
+	justify-content: flex-start;
+}
+#tpb-heading { margin-right: auto; }
+#tpb-panel .tpb-card {
+	min-width: 0;
+	display: flex;
+	flex-direction: column;
+	gap: .75rem;
+	padding: .9rem;
+}
+#tpb-panel .tpb-card-heading {
+	display: flex;
+	align-items: flex-start;
+	gap: .9rem;
+}
+#tpb-panel .tpb-card-info { flex: 1; min-width: 0; }
+#tpb-panel .tpb-card-info h3 { margin: 0 0 .35rem; font-weight: 650; }
+#tpb-panel .tpb-card-info p { margin: .2rem 0; }
+#tpb-panel .tpb-card-info small { font-size: .85rem; }
+#tpb-panel .tpb-thumbnail {
+	width: clamp(64px, 18vw, 108px);
+	aspect-ratio: 2 / 3;
+	object-fit: contain;
+	border-radius: .3rem;
+	flex-shrink: 0;
+}
+#tpb-panel .tpb-card-actions {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: .5rem;
+}
+#tpb-panel .tpb-card-actions button { min-height: 44px; }
+#tpb-panel .tpb-chevron {
+	margin-left: auto;
+	width: 44px;
+	flex: 0 0 44px;
+	display: grid;
+	place-items: center;
+}
+#tpb-panel .tpb-chevron::before {
+	content: '';
+	width: 12px;
+	height: 12px;
+	border: solid currentColor;
+	border-width: 0 2px 2px 0;
+	transform: translateY(-3px) rotate(45deg);
+}
+#tpb-panel .tpb-chevron[aria-expanded="true"]::before {
+	transform: translateY(3px) rotate(225deg);
+}
+#tpb-panel .tpb-collected { margin: 0; }
+#tpb-panel .tpb-collected li { padding-block: .65rem; }
+#tpb-panel .tpb-collected li div { flex: 1 1 12rem; min-width: 0; }
+#tpb-panel .tpb-collected span, #tpb-panel .tpb-collected small { display: block; }
+#tpb-panel .tpb-collected small { font-size: .88rem; opacity: .8; }
+#tpb-panel .tpb-complete { color: #348444; font-weight: 600; }
+#tpb-panel .tpb-error { color: inherit; border-left: 3px solid #be6541; padding-left: .5rem; }
+#tpb-panel .tpb-cover-review:empty { display: none; }

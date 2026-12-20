@@ -2,13 +2,15 @@
 function setupTPBs(parent, apiKey) {
 	const base = '/volumes/' + parent.id + '/tpbs';
 	const el = name => document.getElementById('tpb-' + name);
-	const [issues, books] = el('tabs').querySelectorAll('button');
 	const form = el('form');
 	const series = el('series');
 	const issue = el('issue');
 	const message = el('status');
 	let current, selected, reviewed, editing;
 	let pending = false;
+	const expanded = new Set();
+	const previouslyAssembled = new Set();
+	let refreshOnRelease = false;
 
 	function node(tag, text) {
 		const element = document.createElement(tag);
@@ -39,6 +41,10 @@ function setupTPBs(parent, apiKey) {
 			el('map').disabled = form.querySelector('fieldset').disabled = false;
 			el('panel').removeAttribute('aria-busy');
 			pending = false;
+			if (refreshOnRelease && form.hidden && el('map').hidden) {
+				refreshOnRelease = false;
+				setTimeout(() => run(shelf), 0);
+			}
 		}
 	}
 
@@ -57,66 +63,124 @@ function setupTPBs(parent, apiKey) {
 
 	function card(book, preview = false) {
 		const entry = node('article', '');
-		const heading = node('div', '');
-		heading.className = 'tpb-row';
-		heading.append(node('h3', (book.volume ? 'Vol. ' + book.volume + ' · ' : '') + book.title));
+		entry.className = 'tpb-card';
+		if (book.id) entry.dataset.bookId = book.id;
 		const job = book.job;
 		const busy = ['queued', 'running'].includes(job?.status);
 		const build = book.build;
 		const restored = build?.recovered.length === book.issues.length;
-		if (!preview && !busy && (!build || restored))
-			heading.append(button('Edit', () => run(() => edit(book))));
-		entry.append(heading);
+		const assembled = Boolean(build?.verified && !restored);
+		if (!preview && assembled) {
+			expanded.delete(book.id);
+			previouslyAssembled.add(book.id);
+		} else if (!preview && previouslyAssembled.has(book.id)) {
+			previouslyAssembled.delete(book.id);
+			if (restored) expanded.add(book.id);
+		}
+
+		const heading = node('div', '');
+		heading.className = 'tpb-card-heading';
 		if (!preview && book.cover) {
 			const image = node('img', '');
-			image.className = 'tpb-cover';
+			image.className = 'tpb-thumbnail';
 			image.alt = book.title + ' cover';
 			image.loading = 'lazy';
 			image.src = url_base + '/api' + base + '/' + book.id + '/cover?api_key=' +
 				encodeURIComponent(apiKey) + '&revision=' + book.revision;
-			entry.append(image, node('small', book.cover.width + ' × ' + book.cover.height));
+			heading.append(image);
 		}
-		if (book.isbn) entry.append(node('p', 'ISBN ' + book.isbn));
-		const progress = node('progress', '');
-		progress.max = book.issues.length;
-		progress.value = busy ? job.progress : book.owned_count;
-		progress.setAttribute('aria-label', busy ? 'Operation progress' : 'Owned issues');
-		const state = !build ? 'Not assembled' : !build.verified ? 'Archive missing or changed' :
-			restored ? 'Disassembled · TPB kept' : 'Verified TPB';
-		entry.append(progress, node('p', book.owned_count + ' / ' + progress.max + ' owned · ' + state));
-		if (busy) entry.append(node('p', job.action + ' · ' + job.status + ' · ' + job.progress + '/' + job.total));
-		if (job?.error) entry.append(node('p', job.error));
+		const info = node('div', '');
+		info.className = 'tpb-card-info';
+		info.append(node('h3', (book.volume ? 'TPB ' + book.volume + ' · ' : '') + book.title));
+		const total = book.issues.length;
+		const otherSeries = book.issues.some(item => item.volume_id !== parent.id);
+		const state = assembled ? 'Assembled' : restored ? 'Disassembled' : build && !build.verified ?
+			'Archive missing or changed' : book.owned_count === total ? 'Ready to assemble' :
+			(total - book.owned_count) + ' issues missing';
+		info.append(node('p', (otherSeries ? 'Multi-series · ' : '') + book.owned_count + ' / ' + total + ' owned'));
+		const status = node('p', state);
+		status.className = assembled ? 'tpb-complete' : '';
+		info.append(status);
+		if (!assembled || busy) {
+			const progress = node('progress', '');
+			progress.max = busy ? job.total : total;
+			progress.value = busy ? job.progress : book.owned_count;
+			progress.setAttribute('aria-label', busy ? 'Assembly progress' : 'Owned issues');
+			info.append(progress);
+		}
+		if (busy) info.append(node('p', job.action + ' · ' + job.status + ' · ' + job.progress + '/' + job.total));
+		if (job?.error && !assembled) {
+			const error = node('p', job.error);
+			error.className = 'tpb-error';
+			info.append(error);
+		}
 		const checks = new Map((job?.checks || []).map(check => [check.comicvine_id, check]));
-		if (checks.size) entry.append(node('p', 'Last check · ' +
-			job.checks.filter(c => c.usable).length + ' / ' + progress.max + ' usable'));
+		if (checks.size && !assembled && !busy) info.append(node('small', 'Last check · ' +
+			job.checks.filter(c => c.usable).length + ' / ' + total + ' usable'));
+		heading.append(info);
+		entry.append(heading);
+
 		const list = node('ol', '');
-		for (const item of book.issues) {
-			const line = node('li', '');
-			const state = item.file_ids.length ? 'Local' : item.verified_tpb_ids.length ? 'In verified TPB' :
-				item.shared_file_ids.length ? 'Shared file' : !item.issue_id ? 'Outside library' : 'No file';
-			const check = checks.get(item.comicvine_id);
-			line.append(node('span', label(item)), node('small', state +
-				(item.acquisition === 'queued' ? ' · In queue' : '') + (check ? ' · ' + check.reason : '')));
-			if (build?.recovered.includes(item.comicvine_id))
-				line.append(download('/' + book.id + '/archive/' + item.comicvine_id, 'Download issue'));
-			list.append(line);
-		}
-		entry.append(list);
-		if (!preview && !busy) {
-			const actions = node('div', '');
-			actions.className = 'tpb-row';
-			const act = action => run(() => start('/' + book.id + '/' + action));
-			if (build?.verified) {
-				actions.append(download('/' + book.id + '/archive', 'Download TPB'));
-				if (restored) actions.append(button('Assemble again', () => act('assemble')));
-				else actions.append(button('Disassemble', () => act('disassemble')));
-			} else {
-				actions.append(button('Check sources', () => act('check')),
-					button(build ? 'Recheck archive' : 'Assemble', () => act('assemble')));
+		list.className = 'tpb-collected';
+		if (!preview && book.id) list.id = 'tpb-collected-' + book.id;
+		if (preview || !assembled) {
+			for (const item of book.issues) {
+				const line = node('li', '');
+				const description = node('div', '');
+				const source = item.file_ids.length ? 'Owned' : item.verified_tpb_ids.length ? 'Owned in verified TPB' :
+					item.shared_file_ids.length ? 'Owned · shared file' : !item.issue_id ? 'Outside library' :
+					item.acquisition === 'queued' ? 'In queue' : 'Missing';
+				const check = checks.get(item.comicvine_id);
+				description.append(node('span', label(item)), node('small', source + (check ? ' · ' + check.reason : '')));
+				line.append(description);
+				if (!preview && build?.recovered.includes(item.comicvine_id))
+					line.append(download('/' + book.id + '/archive/' + item.comicvine_id, 'Download issue'));
+				if (!preview && item.issue_id && item.volume_id === parent.id && typeof showIssueInfo === 'function')
+					line.append(button('Details', () => showIssueInfo(item.issue_id, apiKey)));
+				else if (!preview && item.volume_id && item.volume_id !== parent.id) {
+					const link = node('a', 'Open series');
+					link.href = url_base + '/volumes/' + item.volume_id;
+					line.append(link);
+				}
+				list.append(line);
 			}
-			if (book.isbn && (!build || restored)) {
+		}
+		if (!preview) {
+			const actions = node('div', '');
+			actions.className = 'tpb-card-actions';
+			const act = action => run(() => start('/' + book.id + '/' + action));
+			if (!busy) {
+				if (assembled) actions.append(download('/' + book.id + '/archive', 'Download TPB'),
+					button('Disassemble', () => act('disassemble')));
+				else {
+					const assemble = button(restored ? 'Assemble again' : 'Assemble', () => act('assemble'));
+					assemble.className = 'tpb-primary';
+					assemble.disabled = book.owned_count !== total || book.confidence === 'estimated';
+					actions.append(assemble, button('Check sources', () => act('check')));
+					if (!build || restored) actions.append(button('Edit', () => run(() => edit(book))));
+				}
+			}
+			if (!assembled) {
+				const toggle = button('', () => {
+					if (expanded.has(book.id)) expanded.delete(book.id); else expanded.add(book.id);
+					updateToggle();
+				});
+				toggle.className = 'tpb-chevron';
+				toggle.setAttribute('aria-controls', list.id);
+				function updateToggle() {
+					const open = expanded.has(book.id);
+					list.hidden = !open;
+					toggle.setAttribute('aria-expanded', String(open));
+					toggle.setAttribute('aria-label', (open ? 'Hide issues in ' : 'Show issues in ') + book.title);
+				}
+				updateToggle();
+				actions.append(toggle);
+			}
+			entry.append(actions);
+			if (!busy && book.isbn && (!build || restored)) {
 				const coverReview = node('div', '');
-				actions.append(button('Find official cover', () => run(async () => {
+				coverReview.className = 'tpb-cover-review';
+				const find = button('Find official cover', () => run(async () => {
 					const response = await sendAPI('POST', base + '/' + book.id + '/cover', apiKey);
 					const {result} = await response.json();
 					const picture = node('img', '');
@@ -130,11 +194,14 @@ function setupTPBs(parent, apiKey) {
 								{revision: result.revision, sha256: result.sha256});
 							await shelf();
 						})), button('Keep existing cover', () => coverReview.replaceChildren()));
-				})));
+				}));
+				find.className = 'tpb-secondary';
+				actions.insertBefore(find, actions.querySelector('.tpb-chevron'));
 				entry.append(coverReview);
 			}
-			entry.append(actions);
 		}
+		// A verified, still assembled book has no issue list or expand button.
+		if (preview || !assembled) entry.append(list);
 		return entry;
 	}
 
@@ -148,23 +215,26 @@ function setupTPBs(parent, apiKey) {
 		clearTimeout(refresh);
 		const {result} = await fetchAPI(base, apiKey);
 		el('books').replaceChildren(...result.map(book => card(book)));
+		// Keep native rows in the DOM for Kapowarr's socket handlers, but never duplicate
+		// grouped issues in the main view. Other native issues remain fully interactive.
+		const grouped = new Set(result.flatMap(book => book.issues
+			.filter(item => item.volume_id === parent.id && item.issue_id).map(item => item.issue_id)));
+		const rows = [...document.querySelectorAll('#issues-list tr[data-id]')];
+		for (const row of rows) row.hidden = grouped.has(Number(row.dataset.id));
+		const remaining = rows.filter(row => !row.hidden).length;
+		document.getElementById('volume-issues').hidden = rows.length > 0 && remaining === 0;
+		el('uncollected').hidden = !result.length || !remaining;
+		el('heading').textContent = 'TPBs' + (result.length ? ' · ' + result.length : '');
 		const busy = result.some(book => ['queued', 'running'].includes(book.job?.status));
-		el('all').disabled = busy || !result.length;
+		el('all').disabled = busy || !result.some(book => book.owned_count === book.issues.length &&
+			book.confidence !== 'estimated' && (!book.build?.verified || book.build.recovered.length === book.issues.length));
 		if (busy) refresh = setTimeout(() => {
 			if (form.hidden && el('map').hidden && !el('panel').hidden) run(shelf);
 		}, 1200);
-		if (!result.length) message.textContent = 'No TPBs yet. Add issues from any series in your library.';
+		if (!result.length) message.textContent = 'No TPBs yet.';
 	}
 
 	el('all').onclick = () => run(() => start('/assemble'));
-
-	function toggle(showBooks) {
-		issues.setAttribute('aria-pressed', String(!showBooks));
-		books.setAttribute('aria-pressed', String(showBooks));
-		document.getElementById('volume-issues').hidden = showBooks;
-		el('panel').hidden = !showBooks;
-		if (showBooks && form.hidden && el('map').hidden) run(shelf);
-	}
 
 	function invalidate() {
 		reviewed = null;
@@ -410,8 +480,6 @@ function setupTPBs(parent, apiKey) {
 		el('map-submit').textContent = 'Confirm ' + result.books.length + ' books';
 	});
 
-	issues.onclick = () => toggle(false);
-	books.onclick = () => toggle(true);
 	el('new').onclick = () => run(() => edit(null));
 	el('cancel').onclick = () => run(close);
 	series.onchange = () => run(loadIssues);
@@ -452,5 +520,10 @@ function setupTPBs(parent, apiKey) {
 			await close();
 		});
 	};
+	// Initial load is part of the main series page, no TPB tab to activate.
+	window.addEventListener('kapowarr:issues-updated', () => {
+		if (pending || !form.hidden || !el('map').hidden) refreshOnRelease = true;
+		else run(shelf);
+	});
+	run(shelf);
 }
-
