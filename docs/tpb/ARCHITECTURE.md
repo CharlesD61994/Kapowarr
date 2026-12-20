@@ -1,0 +1,23 @@
+# Kapowarr TPB
+
+## Frontières
+
+La base de départ est Kapowarr 1.3.2, commit c191dda6617929c81292483a8cc07f631111dae2. Seule la branche feature/tpb-integration du fork CharlesD61994 reçoit les changements. Les deux autres dépôts sont consultés en lecture seule.
+
+Kapowarr garde la responsabilité des séries (volumes), issues, fichiers, associations, scans, imports, tâches et téléchargements. SpecialVersion.TPB décrit déjà un type de volume natif. Un recueil composé par l’utilisateur est un autre objet. Il ne crée aucun volume, aucune issue et aucune tâche native.
+
+Les services sous backend/features/tpb utilisent le curseur SQLite de la requête Flask. Les tables tpb_* sont initialisées après les migrations natives, dans la base sauvegardée par Kapowarr. Les prochaines évolutions auront leurs propres migrations transactionnelles. Aucune session SQLAlchemy, application FastAPI, file de téléchargement ou seconde bibliothèque.
+
+## Identité et disponibilité
+
+Le recueil est rattaché à une série par son identifiant ComicVine. Sa clé locale reste stable quand le titre, l’ordre ou le numéro de tome facultatif change. Chaque membre ordonné référence l'identifiant ComicVine unique de l'issue. La suppression native d'une série ne doit ni bloquer ni détruire la définition. Une réimportation avec d'autres clés locales doit la retrouver.
+
+À l'entrée, privilégier la référence ComicVine. Un identifiant fourni et introuvable interdit une substitution. Pour une référence textuelle exiger la série exacte, l'année de lancement, le numéro textuel et le type. Refuser les ambiguïtés. Les identifiants locaux Pullbox ne sont jamais des identifiants locaux Kapowarr.
+
+Pour chaque lecture résoudre globalement issues → issues_files → files avec la racine de la série de chaque issue. Vérifier le fichier physique. Ne jamais déduire la possession de monitored, de la file ou d'une simple définition de recueil. Distinguer un fichier partagé, qui peut nécessiter un index de pages, d'une source individuelle. Revalider au moment de l'assemblage. Les requêtes ne renvoient pas les chemins.
+
+## Écritures et sécurité prévues
+
+Prévisualiser avant validation. Garder les écritures SQLite courtes et atomiques, sans réseau ni calcul d'archive sous verrou. Une révision empêche de perdre les corrections concurrentes. Les futurs travaux lourds auront un exécuteur TPB borné et des intentions persistées, avec reprise idempotente après interruption. Legacy et conservation de toutes les sources par défaut.
+
+Pour l'assemblage, travailler hors des racines scannées, contrôler liens, limites, noms, pages et métadonnées. Utiliser un fichier temporaire exclusif, synchroniser le fichier puis le répertoire, publier sans écrasement. Vérifier sur la destination l'empreinte, l'index Pullbox.json, la couverture et la possibilité de relire chaque issue avant d'inscrire durablement les appartenances. Une appartenance vérifiée pourra fournir des pages à plusieurs autres recueils, même sans fichier individuel. Aucune suppression avant publication, validation, journal durable et preuve de restauration. La migration commencera par une simulation sans écriture, même pour un index existant. Komga sera une projection facultative après publication réussie.
