@@ -25,8 +25,13 @@
 		</td>
 		<td class="action-column" aria-label="Actions">
 			{{ icon_button('', "Auto search for this issue", "search.svg") }}
-			{{ icon_button('', "Manually search for this issue", "manual_search.svg") }}
-			{{ icon_button('', "Convert files for this issue", "convert.svg") }}
+			<details class="issue-menu">
+				<summary aria-label="More issue actions" title="More issue actions">⋯</summary>
+				<div class="issue-menu-content">
+					{{ icon_button('', "Manually search for this issue", "manual_search.svg") }}
+					{{ icon_button('', "Convert files for this issue", "convert.svg") }}
+				</div>
+			</details>
 		</td>
 	</tr>
 	<tr class="search-entry">

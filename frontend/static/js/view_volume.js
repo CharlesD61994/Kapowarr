@@ -71,9 +71,9 @@ class IssueEntry {
 		this.title = this.entry.querySelector('.issue-title');
 		this.date = this.entry.querySelector('.issue-date');
 		this.status = this.entry.querySelector('.issue-status');
-		this.auto_search = this.entry.querySelector('.action-column :nth-child(1)');
-		this.manual_search = this.entry.querySelector('.action-column :nth-child(2)');
-		this.convert = this.entry.querySelector('.action-column :nth-child(3)');
+		this.auto_search = this.entry.querySelector('.action-column > button');
+		this.manual_search = this.entry.querySelector('.issue-menu-content button:first-child');
+		this.convert = this.entry.querySelector('.issue-menu-content button:last-child');
 	};
 
 	setMonitorIcon() {
@@ -145,6 +145,14 @@ function fillTable(issues, api_key) {
 		// Title
 		inst.title.innerText = obj.title;
 		inst.title.onclick = e => showIssueInfo(obj.id, api_key);
+		inst.title.tabIndex = 0;
+		inst.title.onkeydown = e => {
+			if (e.key === 'Enter' || e.key === ' ') {
+				e.preventDefault();
+				showIssueInfo(obj.id, api_key);
+			}
+		};
+		inst.entry.querySelector('.issue-menu summary').setAttribute('aria-label', 'More actions for issue #' + obj.issue_number);
 
 		// Release date
 		inst.date.innerText = obj.date;
@@ -154,10 +162,28 @@ function fillTable(issues, api_key) {
 
 		// Actions
 		inst.auto_search.onclick = e => autosearchIssue(obj.id, api_key);
-		inst.manual_search.onclick = e => showManualSearch(api_key, obj.id);
-		inst.convert.onclick = e => showConvert(api_key, obj.id);
+		inst.manual_search.onclick = e => {
+			inst.entry.querySelector('.issue-menu').open = false;
+			showManualSearch(api_key, obj.id);
+		};
+		inst.convert.onclick = e => {
+			inst.entry.querySelector('.issue-menu').open = false;
+			showConvert(api_key, obj.id);
+		};
 	};
 };
+
+document.addEventListener('click', event => {
+	for (const menu of ViewEls.issues_list.querySelectorAll('.issue-menu[open]'))
+		if (!menu.contains(event.target)) menu.open = false;
+});
+document.addEventListener('keydown', event => {
+	if (event.key !== 'Escape') return;
+	for (const menu of ViewEls.issues_list.querySelectorAll('.issue-menu[open]')) {
+		menu.open = false;
+		menu.querySelector('summary').focus();
+	}
+});
 
 function fillPage(data, api_key) {
 	if (data.special_version_locked)

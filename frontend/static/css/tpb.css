@@ -82,7 +82,7 @@
 	display: grid;
 	grid-template-columns: minmax(0, 1fr);
 	gap: 1rem;
-	margin-top: 1rem;
+	margin-top: 1.15rem;
 }
 #tpb-map details, #tpb-map-review article {
 	margin-block: 1rem;
@@ -137,39 +137,126 @@
 	min-width: 0;
 	display: flex;
 	flex-direction: column;
-	gap: .75rem;
-	padding: .9rem;
+	gap: 1rem;
+	padding: clamp(.85rem, 3vw, 1.25rem);
+	background: var(--foreground-color);
+	border: 1px solid var(--border-color);
+	border-radius: .65rem;
 }
 #tpb-panel .tpb-card-heading {
 	display: flex;
-	align-items: flex-start;
-	gap: .9rem;
+	align-items: center;
+	gap: clamp(.65rem, 2.2vw, 1.25rem);
+	min-height: 9.5rem;
 }
+#tpb-review .tpb-card-heading, #tpb-map-review .tpb-card-heading { min-height: auto; }
 #tpb-panel .tpb-card-info { flex: 1; min-width: 0; }
-#tpb-panel .tpb-card-info h3 { margin: 0 0 .35rem; font-weight: 650; }
-#tpb-panel .tpb-card-info p { margin: .2rem 0; }
+#tpb-panel .tpb-card-info h3 {
+	margin: 0 0 .45rem;
+	font-size: clamp(1.12rem, 3.7vw, 1.5rem);
+	line-height: 1.25;
+	font-weight: 750;
+}
+#tpb-panel .tpb-card-info p { margin: .35rem 0; line-height: 1.4; }
 #tpb-panel .tpb-card-info small { font-size: .85rem; }
-#tpb-panel .tpb-thumbnail {
-	width: clamp(64px, 18vw, 108px);
+#tpb-panel .tpb-subtitle, #tpb-panel .tpb-ownership, #tpb-panel .tpb-state {
+	font-size: .95rem;
+	color: var(--dimmed-text-color);
+}
+#tpb-panel .tpb-cover-slot {
+	position: relative;
+	display: grid;
+	place-items: center;
+	width: clamp(88px, 27vw, 136px);
 	aspect-ratio: 2 / 3;
+	border-radius: .35rem;
+	flex: 0 0 auto;
+	overflow: hidden;
+	background: var(--background-color);
+	border: 1px solid var(--border-color);
+}
+#tpb-panel .tpb-cover-placeholder { font-size: .8rem; text-align: center; opacity: .65; padding: .5rem; }
+#tpb-panel .tpb-thumbnail {
+	width: 100%;
+	height: 100%;
 	object-fit: contain;
+}
+#tpb-panel .tpb-ownership {
+	display: flex;
+	align-items: center;
+	gap: .4rem .55rem;
+	flex-wrap: wrap;
+	margin-block: .5rem;
+}
+#tpb-panel .tpb-badge {
+	padding: .25rem .5rem;
 	border-radius: .3rem;
-	flex-shrink: 0;
+	font-size: .75rem;
+	font-weight: 750;
+	letter-spacing: .04em;
+}
+#tpb-panel .tpb-badge-good { color: #236c39; background: #dcf0df; }
+#tpb-panel .tpb-badge-missing { color: #a12936; background: #fae2e4; }
+#tpb-panel .tpb-badge-neutral { color: var(--text-color); background: var(--background-color); }
+:root.dark-mode #tpb-panel .tpb-badge-good { color: #91ea9b; background: #263f2e; }
+:root.dark-mode #tpb-panel .tpb-badge-missing { color: #f6a0aa; background: #492f34; }
+#tpb-panel .tpb-assemble {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	margin-top: .45rem;
+	white-space: normal;
+	max-width: 100%;
 }
 #tpb-panel .tpb-card-actions {
 	display: flex;
+	flex-direction: column;
 	align-items: center;
-	flex-wrap: wrap;
-	gap: .5rem;
-}
-#tpb-panel .tpb-card-actions button { min-height: 44px; }
-#tpb-panel .tpb-chevron {
-	margin-left: auto;
-	width: 44px;
+	justify-content: center;
+	gap: .4rem;
 	flex: 0 0 44px;
-	display: grid;
-	place-items: center;
 }
+#tpb-panel .tpb-icon, #tpb-panel .tpb-menu > summary {
+	display: grid;
+	width: 44px;
+	height: 44px;
+	min-height: 44px;
+	place-items: center;
+	padding: 0;
+	border: 1px solid transparent;
+	border-radius: .4rem;
+	background: transparent;
+	color: var(--text-color);
+	cursor: pointer;
+	text-decoration: none;
+}
+#tpb-panel .tpb-icon > img { width: 23px; height: 23px; }
+#tpb-panel .tpb-icon:hover, #tpb-panel .tpb-menu > summary:hover { background: var(--hover-color); }
+#tpb-panel .tpb-menu { position: relative; }
+#tpb-panel .tpb-menu > summary { font-size: 1.75rem; list-style: none; }
+#tpb-panel .tpb-menu > summary::-webkit-details-marker { display: none; }
+#tpb-panel .tpb-menu-content {
+	position: absolute;
+	right: 0;
+	top: calc(100% + .25rem);
+	z-index: 8;
+	min-width: 11rem;
+	width: max-content;
+	max-width: min(15rem, 76vw);
+	border: 1px solid var(--border-color);
+	border-radius: .5rem;
+	padding: .3rem;
+	background: var(--foreground-color);
+	box-shadow: 0 .35rem 1rem #0003;
+}
+#tpb-panel .tpb-menu-content button {
+	width: 100%;
+	text-align: left;
+	display: block;
+	background: transparent;
+	border-color: transparent;
+}
+#tpb-panel .tpb-menu-content button:hover { background: var(--hover-color); }
 #tpb-panel .tpb-chevron::before {
 	content: '';
 	width: 12px;
@@ -181,11 +268,81 @@
 #tpb-panel .tpb-chevron[aria-expanded="true"]::before {
 	transform: translateY(3px) rotate(225deg);
 }
+@media (max-width: 360px) {
+	#tpb-panel .tpb-cover-slot { width: 76px; }
+	#tpb-panel .tpb-card-heading { gap: .45rem; }
+	#tpb-panel .tpb-ownership { font-size: .85rem; }
+}
 #tpb-panel .tpb-collected { margin: 0; }
 #tpb-panel .tpb-collected li { padding-block: .65rem; }
 #tpb-panel .tpb-collected li div { flex: 1 1 12rem; min-width: 0; }
 #tpb-panel .tpb-collected span, #tpb-panel .tpb-collected small { display: block; }
 #tpb-panel .tpb-collected small { font-size: .88rem; opacity: .8; }
-#tpb-panel .tpb-complete { color: #348444; font-weight: 600; }
+#tpb-panel .tpb-complete { color: #348444; font-weight: 650; }
+:root.dark-mode #tpb-panel .tpb-complete { color: #91ea9b; }
 #tpb-panel .tpb-error { color: inherit; border-left: 3px solid #be6541; padding-left: .5rem; }
 #tpb-panel .tpb-cover-review:empty { display: none; }
+
+/* Restyle only the main issue list, not the native management dialogs.
+   Real native row nodes and buttons remain in place for task/socket updates. */
+#volume-issues:not([hidden]) { display: block; overflow: visible; padding: 0 clamp(1rem, 3.75vw, 2rem) 1rem; }
+#volume-issues .issues-table {
+	display: block;
+	width: 100%;
+	min-width: 0;
+	margin: 0;
+	border: 0;
+}
+#volume-issues .issues-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+#volume-issues #issues-list { display: grid; gap: .8rem; }
+#volume-issues #issues-list tr:not([hidden]) {
+	display: grid;
+	grid-template-areas: "monitor number status" "monitor title title" ". date actions";
+	grid-template-columns: 44px minmax(0, 1fr) 90px;
+	align-items: center;
+	column-gap: .5rem;
+	row-gap: .35rem;
+	min-width: 0;
+	min-height: 6.5rem;
+	background: var(--foreground-color);
+	border: 1px solid var(--border-color);
+	border-radius: .65rem;
+	padding: .8rem;
+}
+#volume-issues #issues-list tr[hidden] { display: none; }
+#volume-issues .issue-entry td { min-width: 0; width: auto; padding: 0; border: 0; overflow-wrap: anywhere; }
+#volume-issues .issue-monitored { grid-area: monitor; align-self: center; }
+#volume-issues .issue-number { grid-area: number; font-weight: 750; font-size: 1.14rem; }
+#volume-issues .issue-number::before { content: 'Issue #'; }
+#volume-issues .issue-title { grid-area: title; font-size: 1rem; }
+#volume-issues .issue-date { grid-area: date; color: var(--dimmed-text-color); font-size: .88rem; }
+#volume-issues .issue-status { grid-area: status; justify-self: end; margin-right: .65rem; }
+#volume-issues .action-column { grid-area: actions; display: flex; align-items: center; justify-content: flex-end; gap: .15rem; }
+#volume-issues .issue-entry button { height: 44px; min-width: 44px; border-radius: .35rem; }
+#volume-issues .issue-entry button:hover { background: var(--hover-color); }
+#volume-issues .issue-entry img, #volume-issues .issue-entry svg { width: 22px; }
+#volume-issues .action-column > :not(:first-child) { margin-left: 0; }
+#volume-issues .issue-menu { position: relative; }
+#volume-issues .issue-menu > summary { display: grid; place-items: center; width: 44px; height: 44px; list-style: none; cursor: pointer; font-size: 1.7rem; }
+#volume-issues .issue-menu > summary::-webkit-details-marker { display: none; }
+#volume-issues .issue-menu-content {
+	position: absolute;
+	right: 0;
+	top: calc(100% + .2rem);
+	z-index: 7;
+	display: flex;
+	gap: .15rem;
+	background: var(--foreground-color);
+	border: 1px solid var(--border-color);
+	border-radius: .45rem;
+	padding: .3rem;
+	box-shadow: 0 .3rem .9rem #0003;
+}
+@media (min-width: 720px) {
+	#volume-issues #issues-list tr:not([hidden]) {
+		grid-template-columns: 44px minmax(6rem, .18fr) minmax(0, 1fr) minmax(7rem, .25fr) 44px 96px;
+		grid-template-areas: "monitor number title date status actions";
+		min-height: 5.5rem;
+		gap: .9rem;
+	}
+}

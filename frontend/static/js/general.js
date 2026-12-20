@@ -137,12 +137,12 @@ function mapButtons(id) {
 
 		document.querySelectorAll('.issue-entry').forEach(entry => {
 			task_to_button[`auto_search_issue#${id}#${entry.dataset.id}`] = {
-				'button': entry.querySelector('.action-column > button:first-child'),
+				'button': entry.querySelector('.action-column > button'),
 				'icon': `${url_base}/static/img/search.svg`,
 				'loading_icon': `${url_base}/static/img/loading.svg`
 			};
 			task_to_button[`mass_convert_issue#${id}#${entry.dataset.id}`] = {
-				'button': entry.querySelector('.action-column > button:last-child'),
+				'button': entry.querySelector('.issue-menu-content button:last-child'),
 				'icon': `${url_base}/static/img/convert.svg`,
 				'loading_icon': `${url_base}/static/img/loading.svg`
 			};
@@ -409,3 +409,4 @@ setupTheme();
 
 document.querySelector('#toggle-nav').onclick = e =>
 	document.querySelector('#nav-bar').classList.toggle('show-nav');
+

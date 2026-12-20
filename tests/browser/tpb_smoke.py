@@ -57,7 +57,9 @@ def smoke(browser, width):
 
             db.execute("""INSERT INTO issues
                 (id, comicvine_id, volume_id, issue_number, calculated_issue_number, monitored)
-                VALUES (3, 503, 1, '2', 2, 0)""")
+                VALUES (3, 503, 1, '2', 2, 0), (4, 504, 2, '2', 2, 1)""")
+
+            db.execute('UPDATE volumes SET monitored=1 WHERE id=2')
 
         client = app.test_client()
 
@@ -71,11 +73,20 @@ def smoke(browser, width):
         im.save(art, 'PNG')
         image, w, h = covers.inspect_image(art.getvalue())
 
+        requested_searches = []
+
         def handle(route):
             req = route.request
             url = urlsplit(req.url)
             if url.hostname != 'fixture.test' or (url.path.endswith('/cover') and '/tpbs/' not in url.path):
                 return route.abort()
+            if url.path == '/api/system/tasks' and req.method == 'POST':
+                requested_searches.append(json.loads(req.post_data))
+                return route.fulfill(json={'result': len(requested_searches)})
+            if url.path == '/api/system/tasks' and requested_searches:
+                return route.fulfill(json={'result': [
+                    dict(action=t['cmd'], volume_id=t['volume_id'], issue_id=t['issue_id'], message='')
+                    for t in requested_searches]})
             if url.path in ('/api/system/status', '/api/system/tasks'):
                 return route.fulfill(json={'result': []})
             with patch('backend.features.tpb.catalog.lookup', return_value=([product], [])), \
@@ -97,6 +108,12 @@ def smoke(browser, width):
         page.get_by_text('No TPBs yet.', exact=True).wait_for()
         assert page.locator('#volume-issues').is_visible()
         assert page.locator('#issues-list tr[data-id="1"]').is_visible()
+        assert page.eval_on_selector('#issues-list tr[data-id="3"]', 'el => getComputedStyle(el).display') == 'grid'
+        native = page.locator('#issues-list tr[data-id="3"]')
+        native.locator('.issue-menu summary').click()
+        assert native.get_by_role('button', name='Manually search for this issue').is_visible()
+        page.keyboard.press('Escape')
+        assert not native.get_by_role('button', name='Manually search for this issue').is_visible()
         page.click('#tpb-new')
         page.fill('#tpb-title', 'Crossroads')
         page.select_option('#tpb-issue', '501')
@@ -107,6 +124,7 @@ def smoke(browser, width):
         page.get_by_text('2 / 2 owned', exact=False).wait_for()
         assert page.eval_on_selector('#tpb-panel', 'p => p.scrollWidth <= p.clientWidth')
         page.click('#tpb-submit')
+        page.locator('#tpb-books article .tpb-menu summary').click()
         page.get_by_role('button', name='Edit', exact=True).click()
         page.get_by_role('button', name='Up Action Comics', exact=False).click()
         page.click('#tpb-submit')
@@ -124,6 +142,7 @@ def smoke(browser, width):
         card.get_by_role('button', name='Hide issues in Crossroads').click()
         assert not card.locator('ol').is_visible()
 
+        page.locator('#tpb-shelf-menu summary').click()
         with page.expect_download() as exported:
             page.click('#tpb-export')
         portable = json.loads(exported.value.path().read_text())
@@ -142,6 +161,7 @@ def smoke(browser, width):
         page.get_by_text('Confirm 1 books').click()
         page.wait_for_selector('#tpb-books article')
         assert page.locator('#tpb-books article').count() == 1
+        card.locator('.tpb-menu summary').click()
         page.get_by_role('button', name='Check sources').click()
         page.get_by_text('2 / 2 usable', exact=False).wait_for()
         card.get_by_role('button', name='Assemble', exact=True).click()
@@ -150,6 +170,7 @@ def smoke(browser, width):
         assert card.locator('ol').count() == 0
         assert not page.locator('#issues-list tr[data-id="1"]').is_visible()
 
+        card.locator('.tpb-menu summary').click()
         page.get_by_role('button', name='Disassemble').click()
         page.get_by_text('Disassembled', exact=False).wait_for()
         assert card.locator('.tpb-chevron').count() == 1
@@ -165,9 +186,11 @@ def smoke(browser, width):
         page.get_by_text('Confirm 2 books').click()
         page.wait_for_selector('#tpb-books article:nth-child(2)')
         event = page.locator('#tpb-books article').filter(has_text='Superman: Example Event')
+        event.locator('.tpb-menu summary').click()
         event.get_by_role('button', name='Find official cover').click()
         event.get_by_role('button', name='Keep existing cover').click()
         assert event.locator('img.tpb-thumbnail').count() == 0
+        event.locator('.tpb-menu summary').click()
         event.get_by_role('button', name='Find official cover').click()
         event.get_by_role('button', name='Use this cover').click()
         event.get_by_role('img', name='Superman: Example Event cover').wait_for()
@@ -179,6 +202,28 @@ def smoke(browser, width):
         assert page.locator('#issues-list tr[data-id="3"]').is_visible()
         assert not page.locator('#issues-list tr[data-id="1"]').is_visible()
         assert page.locator('#volume-issues').is_visible()
+        # Test the native search button using exact resolved issue identities only.
+        missing = dict(title='Uncollected crossover', issues=[
+            {'comicvine_id': 501}, {'comicvine_id': 504}])
+        response = client.post('/api/volumes/1/tpbs?api_key=' + key, json=missing)
+        assert response.status_code == 201, response.data
+        response.close()
+        page.reload()
+        crossover = page.locator('#tpb-books article').filter(has_text='Uncollected crossover')
+        crossover.wait_for()
+        assert crossover.locator('.tpb-cover-slot').is_visible()
+        assert crossover.locator('.tpb-cover-slot').bounding_box()['width'] >= 88
+        crossover.get_by_role('button', name='Search missing issues').click()
+        page.get_by_text('1 issue search queued', exact=True).wait_for()
+        assert requested_searches == [{'cmd': 'auto_search_issue', 'volume_id': 2, 'issue_id': 4}]
+        crossover.get_by_role('button', name='Search missing issues').click()
+        page.get_by_text('0 issue searches queued', exact=False).wait_for()
+        assert len(requested_searches) == 1
+        assert page.eval_on_selector('#volume-issues', 'el => el.scrollWidth <= el.clientWidth')
+        assert page.eval_on_selector('#tpb-panel', 'el => el.scrollWidth <= el.clientWidth')
+        # Dark mode remains themed without changing cover colors.
+        page.evaluate("document.documentElement.classList.add('dark-mode')")
+        assert page.eval_on_selector('#tpb-panel', 'el => el.scrollWidth <= el.clientWidth')
         assert not errors, errors
         print('Passed', width)
         page.close()
