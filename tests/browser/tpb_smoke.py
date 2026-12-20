@@ -67,6 +67,8 @@ def smoke(browser, width):
                        edition='paperback', published='2024-03-19', distributor=True,
                        contents=['Superman (2023) #1 and Action Comics (2023) #1'],
                        source='https://prhcomics.com/book/?isbn=9780306406157')
+        cross_product = dict(product, title='Superman: Crossroads', isbn='9781779523235',
+                             source='https://prhcomics.com/book/?isbn=9781779523235')
         art = BytesIO()
         im = Image.new('RGB', (600, 900), 'white')
         im.paste('navy', (0, 0, 300, 900))
@@ -89,8 +91,11 @@ def smoke(browser, width):
                     for t in requested_searches]})
             if url.path in ('/api/system/status', '/api/system/tasks'):
                 return route.fulfill(json={'result': []})
-            with patch('backend.features.tpb.catalog.lookup', return_value=([product], [])), \
-                    patch('backend.features.tpb.covers.find', return_value=(image, w, h, product['source'])):
+            with patch('backend.features.tpb.catalog.lookup', side_effect=lambda isbn, **kwargs:
+                       ([cross_product if isbn == cross_product['isbn'] else product], [])), \
+                    patch('backend.features.tpb.covers.discover_isbns', return_value=([cross_product['isbn']], [])), \
+                    patch('backend.features.tpb.covers.find', side_effect=lambda isbn, *args:
+                          (image, w, h, (cross_product if isbn == cross_product['isbn'] else product)['source'])):
                 res = client.open(url.path + '?' + url.query, method=req.method,
                                   data=req.post_data, content_type=req.headers.get('content-type'))
             route.fulfill(status=res.status_code, body=res.data, content_type=res.content_type)
@@ -124,13 +129,13 @@ def smoke(browser, width):
         page.get_by_text('2 / 2 owned', exact=False).wait_for()
         assert page.eval_on_selector('#tpb-panel', 'p => p.scrollWidth <= p.clientWidth')
         page.click('#tpb-submit')
-        page.locator('#tpb-books article .tpb-menu summary').click()
+        page.locator('#tpb-books > article .tpb-menu summary').click()
         page.get_by_role('button', name='Edit', exact=True).click()
         page.get_by_role('button', name='Up Action Comics', exact=False).click()
         page.click('#tpb-submit')
         page.get_by_text('Save TPB', exact=True).wait_for()
         page.click('#tpb-submit')
-        card = page.locator('#tpb-books article').filter(has_text='Crossroads')
+        card = page.locator('#tpb-books > article').filter(has_text='Crossroads')
         card.wait_for()
         assert not page.locator('#issues-list tr[data-id="1"]').is_visible()
         assert page.locator('#issues-list tr[data-id="3"]').is_visible()
@@ -154,13 +159,13 @@ def smoke(browser, width):
         page.click('#tpb-range button')
         page.click('#tpb-map-submit')
         page.get_by_text('Confirm 2 books').click()
-        page.wait_for_selector('#tpb-books article:nth-child(2)')
+        page.wait_for_selector('#tpb-books > article:nth-child(2)')
         page.set_input_files('#tpb-file', exported.value.path())
         page.click('#tpb-map-submit')
         page.get_by_text('Remove from shelf · Second').wait_for()
         page.get_by_text('Confirm 1 books').click()
-        page.wait_for_selector('#tpb-books article')
-        assert page.locator('#tpb-books article').count() == 1
+        page.wait_for_selector('#tpb-books > article')
+        assert page.locator('#tpb-books > article').count() == 1
         card.locator('.tpb-menu summary').click()
         page.get_by_role('button', name='Check sources').click()
         page.get_by_text('2 / 2 usable', exact=False).wait_for()
@@ -184,8 +189,8 @@ def smoke(browser, width):
         page.get_by_text('Added to draft.', exact=False).wait_for()
         page.click('#tpb-map-submit')
         page.get_by_text('Confirm 2 books').click()
-        page.wait_for_selector('#tpb-books article:nth-child(2)')
-        event = page.locator('#tpb-books article').filter(has_text='Superman: Example Event')
+        page.wait_for_selector('#tpb-books > article:nth-child(2)')
+        event = page.locator('#tpb-books > article').filter(has_text='Superman: Example Event')
         event.locator('.tpb-menu summary').click()
         event.get_by_role('button', name='Find official cover').click()
         event.get_by_role('button', name='Keep existing cover').click()
@@ -202,6 +207,26 @@ def smoke(browser, width):
         assert page.locator('#issues-list tr[data-id="3"]').is_visible()
         assert not page.locator('#issues-list tr[data-id="1"]').is_visible()
         assert page.locator('#volume-issues').is_visible()
+        # Select a different cover after assembly, without disassembling.
+        old_src = event.locator('img.tpb-thumbnail').get_attribute('src')
+        art = BytesIO()
+        im.paste('maroon', (0, 0, 300, 900))
+        im.save(art, 'PNG')
+        image, w, h = covers.inspect_image(art.getvalue())
+        event.locator('.tpb-menu summary').click()
+        event.get_by_role('button', name='Find official cover').click()
+        event.get_by_role('button', name='Use this cover').click()
+        page.wait_for_function("old => [...document.querySelectorAll('#tpb-books img.tpb-thumbnail')].some(i => i.alt === 'Superman: Example Event cover' && i.getAttribute('src') !== old)", arg=old_src)
+        event.get_by_role('link', name='Download TPB').wait_for()
+        assert event.locator('.tpb-chevron').count() == 0
+        # Bulk review finds the missing ISBN by title; never replaces an existing cover.
+        page.locator('#tpb-shelf-menu summary').click()
+        page.get_by_role('button', name='Find all missing covers').click()
+        card.get_by_text('Cover review 1 / 1', exact=True).wait_for()
+        card.get_by_role('button', name='Use this cover').click()
+        card.get_by_role('img', name='Crossroads cover').wait_for()
+        assert event.locator('img.tpb-thumbnail').get_attribute('src') != old_src
+        assert page.eval_on_selector('#tpb-panel', 'p => p.scrollWidth <= p.clientWidth')
         # Test the native search button using exact resolved issue identities only.
         missing = dict(title='Uncollected crossover', issues=[
             {'comicvine_id': 501}, {'comicvine_id': 504}])
@@ -209,7 +234,7 @@ def smoke(browser, width):
         assert response.status_code == 201, response.data
         response.close()
         page.reload()
-        crossover = page.locator('#tpb-books article').filter(has_text='Uncollected crossover')
+        crossover = page.locator('#tpb-books > article').filter(has_text='Uncollected crossover')
         crossover.wait_for()
         assert crossover.locator('.tpb-cover-slot').is_visible()
         assert crossover.locator('.tpb-cover-slot').bounding_box()['width'] >= 88

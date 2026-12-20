@@ -1,10 +1,15 @@
 """Only registered, unchanged private TPBs can be reused as issue sources."""
 
+from collections import OrderedDict
 import json
 import re
 from pathlib import Path
+from threading import Lock
 
-from backend.features.tpb.archive import stamp
+from backend.features.tpb.archive import MAX_BYTES, _open_library_file, checksum, stamp
+
+_verified = OrderedDict()
+_verify_lock = Lock()
 
 
 def db_path(db):
@@ -31,10 +36,33 @@ def archive_path(root, sha, cv=None):
     return root / (sha + (f'-{int(cv)}' if cv is not None else '') + '.cbz')
 
 
-def unchanged(path, version):
+def unchanged(path, version, sha):
+    """The stat signature is a fast path, not a persistent content identity.
+
+    Docker's recursive chown on startup changes ctime even for unchanged files.
+    Confirm changed signatures by hashing the pinned file, once per signature.
+    Never recover ownership from a filename alone.
+    """
     try:
-        return stamp(path) == version
-    except (OSError, RuntimeError, ValueError):
+        current = stamp(path)
+        if current == version:
+            return True
+        if current[2] != version[2] or current[2] > MAX_BYTES:
+            return False
+        key = (str(path), tuple(current), sha)
+        with _verify_lock:
+            if key in _verified:
+                return _verified[key]
+        with _open_library_file(path, path.parent) as handle:
+            valid = checksum(handle) == sha
+        if stamp(path) != current:
+            return False
+        with _verify_lock:
+            _verified[key] = valid
+            while len(_verified) > 512:
+                _verified.popitem(last=False)
+        return valid
+    except (OSError, RuntimeError, ValueError, TypeError, IndexError):
         return False
 
 
@@ -57,7 +85,7 @@ def memberships(db, ids):
                 return {}
         for cv, key, sha, version in rows:
             if sha not in checked:
-                checked[sha] = unchanged(archive_path(root, sha), json.loads(version))
+                checked[sha] = unchanged(archive_path(root, sha), json.loads(version), sha)
             if checked[sha]:
                 found.setdefault(cv, {})[sha] = key
     return found
@@ -87,7 +115,13 @@ def builds(db, series_cv):
         for row in rows:
             sha = row['sha']
             result[row['book_id']] = dict(
-                sha256=sha, verified=unchanged(archive_path(root, sha), json.loads(row['stamp'])),
+                sha256=sha, verified=unchanged(archive_path(root, sha), json.loads(row['stamp']), sha),
                 recovered=[int(cv) for cv, info in json.loads(row['recovered']).items()
-                           if unchanged(archive_path(root, sha, cv), info['stamp'])])
+                           if unchanged(archive_path(root, sha, cv), info['stamp'], info['sha'])])
+            build = result[row['book_id']]
+            if not build['verified']:
+                path = archive_path(root, sha)
+                build['problem'] = ('Archive missing' if not path.exists() and not path.is_symlink()
+                                    else 'Archive checksum changed or file is unsafe')
     return result
+

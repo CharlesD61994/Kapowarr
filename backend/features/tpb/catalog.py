@@ -12,7 +12,7 @@ import re
 from threading import Lock
 from time import monotonic
 from urllib.error import HTTPError, URLError
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import parse_qsl, urlencode, urlsplit
 from urllib.request import Request, build_opener, HTTPRedirectHandler, ProxyHandler
 
 from backend.features.tpb.books import isbn_checksum
@@ -20,21 +20,46 @@ from backend.features.tpb.library import issue_kind
 from backend.features.tpb.service import _series
 
 MIRRORS = ('prhcomics.com', 'www.penguinrandomhouseretail.com', 'prhinternationalsales.com')
-HOSTS = set(MIRRORS) | {'openlibrary.org', 'www.googleapis.com', 'images.penguinrandomhouse.com', 'images.randomhouse.com'}
+HOSTS = set(MIRRORS) | {'openlibrary.org', 'www.googleapis.com', 'images.penguinrandomhouse.com', 'images.randomhouse.com', 'covers.openlibrary.org'}
 _guard = Lock()
 _cache = OrderedDict()
 _cooldown = {}
 
 
+def _cover_redirect(origin, target):
+    # The only off-provider redirect is a known Open Library cover ZIP member.
+    # No arbitrary archive URLs, hosts, ports, or query parameters.
+    host_pattern = r'(?:archive\.org|(?:ia|dn)[0-9]{3,8}\.us\.archive\.org)'
+    if not (origin.netloc == 'covers.openlibrary.org' or re.fullmatch(host_pattern, origin.netloc)):
+        return False
+    if not re.fullmatch(host_pattern, target.netloc):
+        return False
+    member_path = (r'(?:l_covers_([0-9]{4})/l_covers_\1_[0-9]{2}\.zip/[0-9]{10}-L\.jpg'
+                   r'|olcovers([0-9]{1,6})/olcovers\2-L\.zip/[0-9]{1,10}-L\.jpg)')
+    if not target.query and re.fullmatch(r'/(?:download|[0-9]{1,3}/items)/' + member_path, target.path):
+        return True
+    if target.path != '/view_archive.php' or target.netloc == 'archive.org':
+        return False
+    try:
+        pairs = parse_qsl(target.query, strict_parsing=True, max_num_fields=2)
+    except ValueError:
+        return False
+    params = dict(pairs)
+    return (len(pairs) == 2 and set(params) == {'archive', 'file'} and
+            bool(re.fullmatch(r'/[0-9]{1,3}/items/' + member_path, params['archive'] + '/' + params['file'])))
+
+
 class SafeRedirect(HTTPRedirectHandler):
-    max_redirections = 2
+    max_redirections = 3
     max_repeats = 1
 
     def redirect_request(self, req, fp, status, msg, headers, newurl):
         origin, target = urlsplit(req.full_url), urlsplit(newurl)
         aliases = {'images.penguinrandomhouse.com', 'images.randomhouse.com'}
-        if (target.scheme != 'https' or target.netloc not in HOSTS or target.fragment
-                or (origin.netloc != target.netloc and not {origin.netloc, target.netloc} <= aliases)):
+        if (target.scheme != 'https' or target.fragment
+                or (not (target.netloc in HOSTS and (origin.netloc == target.netloc or
+                                                    {origin.netloc, target.netloc} <= aliases))
+                    and not _cover_redirect(origin, target))):
             raise ValueError('Unsafe provider redirect')
         return super().redirect_request(req, fp, status, msg, headers, newurl)
 
@@ -226,7 +251,8 @@ def open_edition(raw, isbn, url):
         desc = desc.get('value', '')
     return dict(title=title, isbn=isbn, publisher=', '.join(obj.get('publishers', []))[:200],
                 edition='paperback', published=date, source=url,
-                contents=statements(desc), distributor=False)
+                contents=statements(desc), distributor=False,
+                cover_ids=[c for c in obj.get('covers', []) if type(c) is int and 0 < c < 10**12][:3])
 
 
 def fallback_product(raw, isbn, url):
@@ -251,18 +277,27 @@ def fallback_product(raw, isbn, url):
     return None
 
 
-def lookup(isbn):
+def lookup(isbn, deadline=None):
     isbn = code(isbn)
     with _guard:
         cached = _cache.get(isbn)
         if cached and cached[0] > monotonic():
             return cached[1]
     products, notices = [], []
+
+    def fetch(url):
+        if deadline is None:
+            return read(url)
+        remaining = deadline - monotonic()
+        if remaining < .25:
+            raise ValueError('Search time limit reached')
+        return read(url, timeout=min(5, remaining))
+
     # One explicit ISBN, no search expansion. Keep different contents for review.
     for host in MIRRORS[:2]:
         url = f'https://{host}/book/?isbn={isbn}'
         try:
-            item = parse_product(read(url), isbn, url)
+            item = parse_product(fetch(url), isbn, url)
             if item and not any((p['title'], p['edition'], p['contents']) ==
                                 (item['title'], item['edition'], item['contents']) for p in products):
                 products.append(item)
@@ -271,7 +306,7 @@ def lookup(isbn):
     if not any(p['contents'] for p in products):
         url = f'https://openlibrary.org/isbn/{isbn}.json'
         try:
-            item = open_edition(read(url), isbn, url)
+            item = open_edition(fetch(url), isbn, url)
             if item:
                 products.append(item)
         except (ValueError, TypeError, AttributeError, KeyError, OSError):
@@ -279,7 +314,7 @@ def lookup(isbn):
     if not products:
         url = 'https://www.googleapis.com/books/v1/volumes?' + urlencode({'q': 'isbn:' + isbn, 'maxResults': 5})
         try:
-            product = fallback_product(read(url), isbn, url)
+            product = fallback_product(fetch(url), isbn, url)
             if product:
                 products.append(product)
         except (ValueError, TypeError, AttributeError, KeyError, OSError) as exc:

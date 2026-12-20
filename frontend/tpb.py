@@ -43,7 +43,10 @@ def register_tpb(api, auth, return_api):
                     return send_file(BytesIO(covers.current(db, volume_id, book_id)),
                                      mimetype='image/jpeg', max_age=0), 200
                 if request.method == 'POST':
-                    return return_api(covers.preview(db, volume_id, book_id))
+                    data = request.get_json(silent=True) or {}
+                    if not isinstance(data, dict) or set(data) - {'isbn'}:
+                        raise ValueError('Enter an ISBN or search by title')
+                    return return_api(covers.preview(db, volume_id, book_id, data.get('isbn')))
                 return return_api(covers.select(db, volume_id, book_id, request.get_json(silent=True)))
             if action == 'jobs':
                 return return_api(jobs(db, _series(db, volume_id)))

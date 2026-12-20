@@ -18,7 +18,7 @@ from backend.features.tpb.covers import get_cover
 from backend.features.tpb.library import resolve, source_root
 from backend.features.tpb.service import _series
 from backend.features.tpb.storage import (archive_path, db_path, memberships,
-                                          private_root)
+                                          private_root, unchanged)
 
 _guard = Lock()
 _running = set()
@@ -51,6 +51,7 @@ def enqueue(db, volume_id, book_id, action):
                 SELECT 1 FROM tpb_builds WHERE book_id=? AND revision=?
             """, (key, rev)).fetchone():
                 raise Conflict('No verified assembly to restore')
+            db.execute('DELETE FROM tpb_cover_updates WHERE book_id=?', (key,))
             db.execute("""
                 INSERT OR REPLACE INTO tpb_jobs(book_id, revision, action, status, total)
                 VALUES (?, ?, ?, 'queued', ?)
@@ -108,7 +109,7 @@ def _drain(path):
             else:
                 db.execute("""
                     UPDATE tpb_jobs SET status='done', progress=total, staged=NULL
-                    WHERE book_id=?
+                    WHERE book_id=? AND status='running'
                 """, (key,))
     except BaseException:
         with _guard:
@@ -199,7 +200,9 @@ def _register(db, job, source, ids):
     try:
         db.execute("""
             INSERT INTO tpb_builds(book_id, revision, sha, stamp) VALUES (?, ?, ?, ?)
-            ON CONFLICT(book_id, revision) DO UPDATE SET stamp=excluded.stamp
+            ON CONFLICT(book_id, revision) DO UPDATE SET
+                stamp=excluded.stamp, sha=excluded.sha,
+                recovered=CASE WHEN tpb_builds.sha=excluded.sha THEN tpb_builds.recovered ELSE '{}' END
         """, (key, rev, source.sha, json.dumps(source.version)))
         db.executemany("""
             INSERT OR IGNORE INTO tpb_parts(book_id, revision, issue_cv) VALUES (?, ?, ?)
@@ -209,6 +212,60 @@ def _register(db, job, source, ids):
         raise
     finally:
         db.execute('RELEASE tpb_register')
+
+
+def _update_cover(db, job, root, series, book, ids, progress):
+    """Rebuild only from the verified assembled CBZ, preserving issue bytes.
+
+    Keep the old revision and its file accessible until the new file and index
+    have been completely checked. An interruption can replay the deterministic
+    archive build from the old revision.
+    """
+    key, rev = job['book_id'], job['revision']
+    candidate = db.execute("""SELECT u.*, a.data FROM tpb_cover_updates u
+                              JOIN tpb_cover_assets a ON a.sha=u.sha
+                              WHERE u.book_id=? AND u.revision=?""", (key, rev)).fetchone()
+    current = db.execute('SELECT sha FROM tpb_builds WHERE book_id=? AND revision=?', (key, rev)).fetchone()
+    if not candidate or not current:
+        raise ValueError('Cover update or assembled source is missing')
+    from hashlib import sha256
+    if sha256(candidate['data']).hexdigest() != candidate['sha']:
+        raise ValueError('Selected cover is corrupt')
+    previous = archive.inspect_source(archive_path(root, current['sha']), root, expected=current['sha'])
+    if list(previous.entries) != ids:
+        raise ValueError('Existing archive does not match the current boundaries')
+    book = dict(book, isbn=candidate['isbn'])
+    refs = [previous.entries[cv]['kapowarr'] for cv in ids]
+    sha = archive.assemble(root, series, book, [previous] * len(ids), refs, progress,
+                           lambda _sha: None, candidate['data'])
+    source = archive.inspect_source(archive_path(root, sha), root, expected=sha)
+    if list(source.entries) != ids or any(
+            [p['sha256'] for p in source.entries[cv]['pages']] !=
+            [p['sha256'] for p in previous.entries[cv]['pages']] or
+            source.entries[cv]['comicinfo'] != previous.entries[cv]['comicinfo'] for cv in ids):
+        raise ValueError('Cover replacement would change the original issue pages')
+    db.execute('SAVEPOINT tpb_cover_publish')
+    try:
+        db.execute('UPDATE tpb_books SET revision=revision+1,isbn=? WHERE id=? AND revision=?',
+                   (candidate['isbn'], key, rev))
+        if db.rowcount != 1:
+            raise ValueError('Book changed during cover replacement')
+        db.execute("""INSERT INTO tpb_covers(book_id,revision,isbn,sha,width,height,source)
+                      VALUES (?,?,?,?,?,?,?)""",
+                   (key, rev+1, candidate['isbn'], candidate['sha'], candidate['width'],
+                    candidate['height'], candidate['source']))
+        _register(db, dict(book_id=key, revision=rev+1), source, ids)
+        db.execute('DELETE FROM tpb_cover_updates WHERE book_id=?', (key,))
+        db.execute("""UPDATE tpb_jobs SET revision=?,status='done',progress=total,staged=NULL
+                      WHERE book_id=? AND revision=? AND action='cover' AND status='running'""",
+                   (rev+1, key, rev))
+        if db.rowcount != 1:
+            raise ValueError('Cover update job changed')
+    except BaseException:
+        db.execute('ROLLBACK TO tpb_cover_publish')
+        raise
+    finally:
+        db.execute('RELEASE tpb_cover_publish')
 
 
 def _execute(db, job):
@@ -230,7 +287,7 @@ def _execute(db, job):
         db.execute('UPDATE tpb_jobs SET progress=? WHERE book_id=?', (count, key))
 
     def staged(sha):
-        if build and build[0] != sha:
+        if build and build[0] != sha and not repairing:
             raise ValueError('Rebuilt archive differs from the registered TPB')
         # Native scans can run while we read. Check identity, links and shared
         # status once more before publishing an individual source as one issue.
@@ -253,11 +310,15 @@ def _execute(db, job):
         for path in root.glob('.kapowarr-tpb-*.partial'):
             if re.fullmatch(r'\.kapowarr-tpb-[0-9a-f]{32}\.partial', path.name) and not path.is_symlink():
                 path.unlink()
-    build = db.execute('SELECT sha FROM tpb_builds WHERE book_id=? AND revision=?',
+    if action == 'cover':
+        _update_cover(db, job, root, row[1], book, ids, progress)
+        return
+    build = db.execute('SELECT sha,stamp FROM tpb_builds WHERE book_id=? AND revision=?',
                        (key, rev)).fetchone()
     sha = build[0] if build else job['staged']
-    if (action == 'check' or not sha
-            or (action == 'assemble' and not archive_path(root, sha).exists())):
+    repairing = bool(action == 'assemble' and build and
+                     not unchanged(archive_path(root, sha), json.loads(build[1]), sha))
+    if action == 'check' or not sha or repairing:
         if book.get('confidence') == 'estimated':
             raise ValueError('Review estimated boundaries before assembly')
         sources, refs, checks = _select_sources(
@@ -268,11 +329,17 @@ def _execute(db, job):
         if action == 'check':
             return
         cover = get_cover(db, key, rev, book['isbn'])
-        sha = archive.assemble(root, row[1], book, sources, refs, progress, staged, cover)
+        if repairing:
+            sha = archive.assemble(root, row[1], book, sources, refs, progress, staged, cover, repair_sha=build[0])
+        else:
+            sha = archive.assemble(root, row[1], book, sources, refs, progress, staged, cover)
 
     # A completed file alone does not establish ownership. Replay this verification
     # if the process stopped between durable install and database registration.
-    source = archive.inspect_source(archive_path(root, sha), root, expected=sha)
+    try:
+        source = archive.inspect_source(archive_path(root, sha), root, expected=sha)
+    except (OSError, ValueError, BadZipFile) as exc:
+        raise ValueError('Archive missing or damaged. Original files and existing archive were preserved.') from exc
     _register(db, job, source, ids)
     if action == 'assemble' and build:
         db.execute("UPDATE tpb_builds SET recovered='{}' WHERE book_id=? AND revision=?", (key, rev))

@@ -119,12 +119,27 @@ def temporary(root):
             path.unlink(missing_ok=True)
 
 
-def install(path, target, sha):
+def install(path, target, sha, repair=False):
     """Atomic, idempotent no-clobber publication, including crash replay."""
     try:
         os.link(path, target, follow_symlinks=False)
     except FileExistsError:
-        pass
+        if repair:
+            # Only the registered private archive may be repaired. Preserve the
+            # damaged bytes at a unique path; never overwrite or discard them.
+            before = stamp(target)
+            with _open_library_file(target, target.parent) as handle:
+                damaged = checksum(handle) != sha
+            if damaged:
+                saved = target.parent / ('.kapowarr-tpb-damaged-' + uuid.uuid4().hex + '.cbz')
+                if stamp(target) != before:
+                    raise ValueError('Damaged archive changed during repair')
+                os.link(target, saved, follow_symlinks=False)
+                if stamp(saved)[:4] != before[:4] or stamp(target)[:4] != before[:4]:
+                    raise ValueError('Damaged archive changed during repair')
+                fsync_directory(target.parent)
+                target.unlink()
+                os.link(path, target, follow_symlinks=False)
     with _open_library_file(target, target.parent) as handle:
         if checksum(handle) != sha:
             raise ValueError('Destination contains a different file')
@@ -456,7 +471,7 @@ def metadata(series, book, labels, count):
     return payload
 
 
-def assemble(root, series, book, sources, refs, progress, staged, cover=None):
+def assemble(root, series, book, sources, refs, progress, staged, cover=None, repair_sha=None):
     """Read each issue directly, including slices of a previously built TPB."""
     members, count = [], 0
     if not refs or len(sources) != len(refs) or book.get('confidence') == 'estimated':
@@ -494,7 +509,7 @@ def assemble(root, series, book, sources, refs, progress, staged, cover=None):
                 raise ValueError('Index verification failed')
             ET.fromstring(check.read(XML))
         staged(sha)
-        install(path, root / (sha + '.cbz'), sha)
+        install(path, root / (sha + '.cbz'), sha, repair=sha == repair_sha)
         return sha
 
 

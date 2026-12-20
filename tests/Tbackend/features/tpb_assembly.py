@@ -17,7 +17,7 @@ from zipfile import ZipFile, ZipInfo
 
 from PIL import Image
 
-from backend.features.tpb import archive, worker
+from backend.features.tpb import archive, catalog, covers, worker
 from backend.features.tpb.storage import private_root
 from Tbackend.features.tpb_library import LibraryFixture
 
@@ -285,6 +285,109 @@ class AssemblyTests(LibraryFixture):
         with self.assertRaises(ValueError):
             archive.recover_issue(self.root, source, 501)
         self.assertFalse(list(self.root.glob('*.partial')))
+
+    def test_redeploy_and_inode_change_do_not_lose_verified_archive(self):
+        self.run_job('assemble')
+        original = self.request()[0]['build']
+        path = self.output / (original['sha256'] + '.cbz')
+        payload = path.read_bytes()
+        # Simulate chown/chmod, a backup restore and a different mount inode.
+        os.chmod(path, 0o640)
+        os.utime(path, (1, 1))
+        duplicate = path.with_suffix('.copy')
+        duplicate.write_bytes(payload)
+        os.replace(duplicate, path)
+        self.paths[1].unlink()
+        book = self.request()[0]
+        self.assertTrue(book['build']['verified'])
+        self.assertTrue(book['issues'][1]['owned'])
+        self.assertEqual(self.download(), payload)
+        # Same size, different content must not be accepted.
+        path.write_bytes(b'X' + payload[1:])
+        self.assertFalse(self.request()[0]['build']['verified'])
+        self.assertFalse(self.request()[0]['issues'][1]['owned'])
+
+    def test_damaged_private_archive_repaired_without_overwriting_originals(self):
+        self.run_job('assemble')
+        payload = self.download()
+        path = self.output / (self.request()[0]['build']['sha256'] + '.cbz')
+        path.write_bytes(b'broken')
+        self.assertIn('checksum changed', self.request()[0]['build']['problem'])
+        self.run_job('assemble')
+        self.assertEqual(self.download(), payload)
+        saved, = self.output.glob('.kapowarr-tpb-damaged-*.cbz')
+        self.assertEqual(saved.read_bytes(), b'broken')
+        self.assertEqual([p.read_bytes() for p in self.paths], self.originals)
+
+    def _cover_candidate(self, color='navy'):
+        code = '9780306406157'
+        product = dict(title='Superman: Crossroads', isbn=code, publisher='DC Comics',
+                       published='2024-03-19', edition='paperback', distributor=True,
+                       contents=['Superman (2023) #1 and Action Comics (2016) #1'],
+                       source='https://prhcomics.com/book/?isbn=' + code)
+        image = Image.new('RGB', (600, 900), 'white')
+        image.paste(color, (0, 0, 300, 900))
+        data = BytesIO()
+        image.save(data, 'PNG')
+        art, w, h = covers.inspect_image(data.getvalue())
+        with patch.object(covers, 'discover_isbns', return_value=([code], [])), \
+                patch.object(catalog, 'lookup', return_value=([product], [])), \
+                patch.object(covers, 'find', return_value=(art, w, h, product['source'])):
+            result = self.request('POST', '/1/cover', {})
+        candidate = result['candidates'][0] if 'candidates' in result else result
+        return dict(revision=candidate['revision'], sha256=candidate['sha256'], isbn=code), art
+
+    def test_assembled_cover_update_keeps_every_issue_and_is_reversible(self):
+        self.run_job('assemble')
+        original = self.download()
+        old_path = self.output / (self.request()[0]['build']['sha256'] + '.cbz')
+        self.paths[1].unlink()
+        selection, art = self._cover_candidate()
+        self.assertEqual(self.request('PUT', '/1/cover', selection), {'revision': 1, 'queued': True})
+        self.wait()
+        book = self.request()[0]
+        self.assertTrue(book['build']['verified'])
+        self.assertEqual(book['revision'], 2)
+        self.assertEqual(book['isbn'], selection['isbn'])
+        self.assertEqual(old_path.read_bytes(), original)
+        with ZipFile(BytesIO(self.download())) as z:
+            self.assertEqual(z.read('000001.jpg'), art)
+            self.assertEqual([z.read(f'{i:06d}.png') for i in (2, 3, 4)], self.pages)
+            index = json.loads(z.read('Pullbox.json'))
+            self.assertEqual(index['cover_pages'], 1)
+            self.assertEqual(ET.fromstring(z.read('ComicInfo.xml')).findtext('GTIN'), selection['isbn'])
+        selection, art = self._cover_candidate('red')
+        self.request('PUT', '/1/cover', selection)
+        self.wait()
+        with ZipFile(BytesIO(self.download())) as z:
+            self.assertEqual(z.read('000001.jpg'), art)
+            self.assertEqual([z.read(f'{i:06d}.png') for i in (2, 3, 4)], self.pages)
+            self.assertEqual(len(z.namelist()), 6)
+        self.run_job('disassemble')
+        with ZipFile(BytesIO(self.download('/501'))) as z:
+            self.assertEqual([z.read(f'{i:06d}.png') for i in (1, 2)], self.pages[:2])
+            self.assertEqual(z.read('ComicInfo.xml'), self.xml)
+        self.assertEqual(self.paths[0].read_bytes(), self.originals[0])
+
+    def test_interrupted_cover_update_retains_previous_revision(self):
+        self.run_job('assemble')
+        original = self.download()
+        selection, art = self._cover_candidate()
+        with patch.object(worker, '_start'):
+            self.request('PUT', '/1/cover', selection)
+        self.db.execute("UPDATE tpb_jobs SET status='running'")
+        self.db.connection.commit()
+        row = self.db.execute('SELECT * FROM tpb_jobs').fetchone()
+        with patch.object(worker, '_register', side_effect=InterruptedError):
+            with self.assertRaises(InterruptedError):
+                worker._execute(self.db, row)
+        self.assertEqual(self.request()[0]['revision'], 1)
+        self.assertEqual(self.download(), original)
+        worker.resume(self.db)
+        self.wait()
+        self.assertEqual(self.request()[0]['revision'], 2)
+        with ZipFile(BytesIO(self.download())) as z:
+            self.assertEqual(z.read('000001.jpg'), art)
 
     def test_reassembly_and_missing_output_replay(self):
         self.run_job('assemble')

@@ -11,6 +11,9 @@ function setupTPBs(parent, apiKey) {
 	const expanded = new Set();
 	const previouslyAssembled = new Set();
 	let refreshOnRelease = false;
+	let shelfBooks = [];
+	let coverSession = null;
+	let coverBatch = null;
 
 	function node(tag, text) {
 		const element = document.createElement(tag);
@@ -121,6 +124,109 @@ function setupTPBs(parent, apiKey) {
 		return menu;
 	}
 
+	async function coverLookup(book, isbn = '') {
+		coverSession = {id: book.id, isbn: isbn || book.isbn || '', loading: true, result: null, error: ''};
+		await shelf();
+		el('books').querySelector('[data-book-id="' + book.id + '"] .tpb-cover-review')
+			?.scrollIntoView({block: 'nearest'});
+		try {
+			const response = await sendAPI('POST', base + '/' + book.id + '/cover', apiKey, {},
+				isbn ? {isbn} : {});
+			const {result} = await response.json();
+			coverSession.result = result;
+		} catch (error) {
+			const body = error instanceof Response ? await error.json().catch(() => null) : null;
+			coverSession.error = body?.error || error.message || 'Cover search failed. Try an ISBN.';
+		}
+		coverSession.loading = false;
+		await shelf();
+		if (coverSession.result?.candidates?.length === 0) {
+			message.textContent = 'No exact cover match. Enter an ISBN or keep the existing cover.';
+		}
+	}
+
+	async function nextCover() {
+		coverSession = null;
+		if (coverBatch) {
+			while (coverBatch.ids.length) {
+				const id = coverBatch.ids.shift();
+				coverBatch.index++;
+				const book = shelfBooks.find(b => b.id === id);
+				if (book && !book.cover && !['queued', 'running'].includes(book.job?.status)) {
+					await coverLookup(book);
+					return;
+				}
+			}
+			coverBatch = null;
+			message.textContent = 'Cover review complete.';
+		}
+		await shelf();
+	}
+
+	function renderCoverReview(book) {
+		const panel = node('div', '');
+		panel.className = 'tpb-cover-review';
+		const session = coverSession;
+		if (session?.id !== book.id) return panel;
+		if (coverBatch) panel.append(node('h3', 'Cover review ' + coverBatch.index + ' / ' + coverBatch.total));
+		if (session.loading) {
+			panel.append(node('p', 'Searching official editions and covers…'));
+			return panel;
+		}
+		const results = session.result?.candidates || (session.result?.jpeg ? [session.result] : []);
+		if (session.error || !results.length)
+			panel.append(node('p', session.error || 'No confirmed paperback cover found. Enter the ISBN to search again.'));
+		for (const result of results) {
+			const candidate = node('article', '');
+			const picture = node('img', '');
+			picture.className = 'tpb-cover';
+			picture.alt = 'Candidate cover for ISBN ' + result.isbn;
+			picture.src = 'data:image/jpeg;base64,' + result.jpeg;
+			const provider = result.source.includes('penguinrandomhouse') || result.source.includes('prhcomics') ?
+				'Publisher' : 'Open Library';
+			if (result.title) candidate.append(node('strong', result.title));
+			candidate.append(picture, node('p', result.width + ' × ' + result.height +
+				' · ' + result.quality + ' · ISBN ' + result.isbn + ' · ' + provider),
+				button('Use this cover', () => run(async () => {
+					const response = await sendAPI('PUT', base + '/' + book.id + '/cover', apiKey, {},
+						{revision: result.revision, sha256: result.sha256, isbn: result.isbn});
+					const {result: saved} = await response.json();
+					if (saved.queued) message.textContent = 'Updating the assembled CBZ. Original issues stay in place.';
+					await nextCover();
+				})));
+			panel.append(candidate);
+		}
+		if (session.result?.notices?.length) {
+			const details = node('details', '');
+			details.append(node('summary', 'Search details'));
+			session.result.notices.forEach(note => details.append(node('p', note)));
+			panel.append(details);
+		}
+		const fields = node('div', '');
+		fields.className = 'tpb-fields';
+		const label = node('label', 'ISBN (optional)');
+		const input = node('input', '');
+		input.value = session.isbn;
+		input.maxLength = 40;
+		input.inputMode = 'text';
+		input.oninput = () => { if (coverSession === session) session.isbn = input.value; };
+		label.append(input);
+		fields.append(label, button('Find by ISBN', () => run(async () => {
+			if (!input.value.trim()) throw Error('Enter an ISBN first.');
+			await coverLookup(book, input.value.trim());
+		})));
+		panel.append(fields);
+		const controls = node('div', '');
+		controls.className = 'tpb-row';
+		controls.append(button('Keep existing cover', () => run(nextCover)));
+		if (coverBatch) controls.append(button('Stop cover review', () => run(async () => {
+			coverSession = coverBatch = null;
+			await shelf();
+		})));
+		panel.append(controls);
+		return panel;
+	}
+
 	function card(book, preview = false) {
 		const entry = node('article', '');
 		entry.className = 'tpb-card';
@@ -165,7 +271,7 @@ function setupTPBs(parent, apiKey) {
 		const total = book.issues.length;
 		const otherSeries = book.issues.some(item => item.volume_id !== parent.id);
 		const state = assembled ? 'Assembled' : restored ? 'Disassembled' : build && !build.verified ?
-			'Archive missing or changed' : book.confidence === 'estimated' ? 'Review boundaries' : book.owned_count === total ? 'Ready to assemble' :
+			(build.problem || 'Archive missing or changed') : book.confidence === 'estimated' ? 'Review boundaries' : book.owned_count === total ? 'Ready to assemble' :
 			(total - book.owned_count) + ' issues missing';
 		const numbers = book.issues.map(item => String(item.number ?? ''));
 		const consecutive = numbers.length && numbers.every((n, i) =>
@@ -198,7 +304,7 @@ function setupTPBs(parent, apiKey) {
 			info.append(progress);
 		}
 		if (busy) info.append(node('p', job.action + ' · ' + job.status + ' · ' + job.progress + '/' + job.total));
-		if (job?.error && !assembled) {
+		if (job?.error && (!assembled || job.action === 'cover')) {
 			const error = node('p', job.error);
 			error.className = 'tpb-error';
 			info.append(error);
@@ -247,7 +353,7 @@ function setupTPBs(parent, apiKey) {
 					actions.append(link);
 					secondary.push(button('Disassemble', () => act('disassemble')));
 				} else {
-					const assemble = button(restored ? 'Assemble again' : 'Assemble', () => act('assemble'));
+					const assemble = button(restored ? 'Assemble again' : build && !build.verified ? 'Repair archive' : 'Assemble', () => act('assemble'));
 					assemble.className = 'tpb-primary tpb-assemble';
 					assemble.disabled = book.owned_count !== total || book.confidence === 'estimated';
 					if (book.owned_count === total) info.append(assemble);
@@ -267,27 +373,14 @@ function setupTPBs(parent, apiKey) {
 					}
 				}
 			}
-			if (!busy && book.isbn && (!build || restored)) {
-				const coverReview = node('div', '');
-				coverReview.className = 'tpb-cover-review';
-				const find = button('Find official cover', () => run(async () => {
-					const response = await sendAPI('POST', base + '/' + book.id + '/cover', apiKey);
-					const {result} = await response.json();
-					const picture = node('img', '');
-					picture.className = 'tpb-cover';
-					picture.alt = 'Candidate cover for ISBN ' + result.isbn;
-					picture.src = 'data:image/jpeg;base64,' + result.jpeg;
-					coverReview.replaceChildren(picture, node('p', result.width + ' × ' + result.height +
-						' · ' + result.quality + ' · ISBN ' + result.isbn),
-						button('Use this cover', () => run(async () => {
-							await sendAPI('PUT', base + '/' + book.id + '/cover', apiKey, {},
-								{revision: result.revision, sha256: result.sha256});
-							await shelf();
-						})), button('Keep existing cover', () => coverReview.replaceChildren()));
-				}));
-				secondary.push(find);
-				entry.append(coverReview);
+			if (!busy) {
+				secondary.push(button('Find official cover', () => run(async () => {
+					coverBatch = null;
+					await coverLookup(book);
+				})));
 			}
+			if (coverSession?.id === book.id) entry.append(renderCoverReview(book));
+
 			if (secondary.length) actions.prepend(cardMenu(book, secondary));
 			if (!assembled) {
 				const toggle = button('', () => {
@@ -322,7 +415,10 @@ function setupTPBs(parent, apiKey) {
 	async function shelf() {
 		clearTimeout(refresh);
 		const {result} = await fetchAPI(base, apiKey);
+		shelfBooks = result;
 		el('books').replaceChildren(...result.map(book => card(book)));
+		el('find-covers').disabled = !result.some(book => !book.cover &&
+			!['queued', 'running'].includes(book.job?.status));
 		// Keep native rows in the DOM for Kapowarr's socket handlers, but never duplicate
 		// grouped issues in the main view. Other native issues remain fully interactive.
 		const grouped = new Set(result.flatMap(book => book.issues
@@ -343,6 +439,12 @@ function setupTPBs(parent, apiKey) {
 	}
 
 	el('all').onclick = () => run(() => start('/assemble'));
+	el('find-covers').onclick = () => run(async () => {
+		const ids = shelfBooks.filter(book => !book.cover &&
+			!['queued', 'running'].includes(book.job?.status)).map(book => book.id);
+		coverBatch = {ids, index: 0, total: ids.length};
+		await nextCover();
+	});
 	for (const action of el('shelf-menu').querySelectorAll('button')) {
 		action.addEventListener('click', () => { el('shelf-menu').open = false; });
 	}

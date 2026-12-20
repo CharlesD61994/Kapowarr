@@ -22,7 +22,9 @@ else
     usermod -o -u "$PUID" -g "$PGID" kapowarr
 
     echo "Ensuring ownership..."
-    chown -R kapowarr:kapowarr "$DB_DIR" "$LOG_DIR" "$TD_DIR" || {
+    # Avoid changing ctime on every stored CBZ on every redeploy.
+    find "$DB_DIR" "$LOG_DIR" "$TD_DIR" \( ! -uid "$PUID" -o ! -gid "$PGID" \) \
+        -exec chown -h kapowarr:kapowarr {} + || {
         echo "Failed to update ownership to $PUID:$PGID"
         exit 1
     }
@@ -30,3 +32,4 @@ else
     echo "Running as $PUID:$PGID"
     exec gosu kapowarr "$@"
 fi
+

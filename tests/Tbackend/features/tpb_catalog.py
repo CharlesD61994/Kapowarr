@@ -113,7 +113,8 @@ class CatalogTests(unittest.TestCase):
         book = Definition(101, 'Event', (501, 502), isbn=ISBN)
         key = save_book(self.db, book)
         data, w, h = covers.inspect_image(image_data())
-        with patch.object(covers, 'find', return_value=(data, w, h, URL)):
+        with patch.object(catalog, 'lookup', return_value=([catalog.parse_product(HTML, ISBN, URL)], [])), \
+                patch.object(covers, 'find', return_value=(data, w, h, URL)):
             preview = covers.preview(self.db, 1, key)
         self.assertEqual(preview['quality'], 'HD')
         self.assertIsNone(covers.get_cover(self.db, key, 1, ISBN))
@@ -144,6 +145,64 @@ class CatalogTests(unittest.TestCase):
         self.assertIn('/tif/', url)
         self.assertEqual(read.call_count, 1)
         self.assertEqual(Image.open(BytesIO(data)).format, 'JPEG')
+
+    def test_cover_discovery_rejects_wrong_run_and_unrelated_edition(self):
+        key = save_book(self.db, Definition(101, 'Example Event', (501, 502)))
+        product = catalog.parse_product(HTML, ISBN, URL)
+        wrong_run = dict(product, contents=['Superman (1939) #1 and Action Comics (2016) #1'])
+        wrong_title = dict(product, title='DC Finest Superman')
+        data, w, h = covers.inspect_image(image_data())
+        with patch.object(covers, 'discover_isbns', return_value=([ISBN], [])), \
+                patch.object(catalog, 'lookup', return_value=([wrong_run, wrong_title], [])), \
+                patch.object(covers, 'find') as finder:
+            self.assertEqual(covers.preview(self.db, 1, key)['candidates'], [])
+            finder.assert_not_called()
+        with patch.object(covers, 'discover_isbns', return_value=([ISBN], [])), \
+                patch.object(catalog, 'lookup', return_value=([product], [])), \
+                patch.object(covers, 'find', return_value=(data, w, h, URL)):
+            candidate, = covers.preview(self.db, 1, key)['candidates']
+        self.assertEqual(self.db.execute('SELECT isbn FROM tpb_books').fetchone()[0], '')
+        self.assertEqual(covers.select(self.db, 1, key, dict(revision=1, sha256=candidate['sha256'], isbn=ISBN)),
+                         {'revision': 2})
+        self.assertEqual(self.db.execute('SELECT isbn FROM tpb_books').fetchone()[0], ISBN)
+        self.assertEqual(covers.get_cover(self.db, key, 2, ISBN), data)
+        self.assertEqual([r[0] for r in self.db.execute('SELECT issue_cv FROM tpb_members ORDER BY position')], [501, 502])
+
+    def test_unnumbered_event_title_with_series_after_prefix(self):
+        self.assertIn('dc k o superman', covers.edition_titles('Superman',
+                          dict(title='DC K.O.: Superman', volume=None)))
+        self.assertNotIn('supercorp', covers.edition_titles('Superman',
+                          dict(title='Supercorp', volume=1)))
+
+    def test_discovery_hints_are_bounded_and_exact_titles(self):
+        google = {'items': [{'volumeInfo': {'title': 'Superman', 'subtitle': 'Vol. 1: Supercorp',
+                                           'language': 'en',
+                                           'industryIdentifiers': [{'type': 'ISBN_13', 'identifier': ISBN}]}}]}
+        with patch.object(catalog, 'read', side_effect=[
+                b'<a href="/book/?isbn=9781779523235">Supercorp</a>',
+                json.dumps(google).encode(), b'{"docs":[]}']):
+            values, notices = covers.discover_isbns('Superman', dict(title='Supercorp', volume=1),
+                                                   covers.monotonic() + 10)
+        self.assertEqual(values, [ISBN, '9781779523235'])
+        self.assertEqual(notices, [])
+
+    def test_open_library_exact_edition_cover_fallback(self):
+        record = dict(title='Example', isbn_13=[ISBN], physical_format='Paperback',
+                      languages=[{'key': '/languages/eng'}], covers=[12345])
+        edition = catalog.open_edition(json.dumps(record).encode(), ISBN, URL)
+        with patch.object(catalog, 'lookup', return_value=([edition], [])), \
+                patch.object(catalog, 'read', return_value=image_data()) as read:
+            data, w, h, source = covers.find(ISBN)
+        self.assertEqual((w, h), (1000, 1500))
+        self.assertIn('/b/id/12345-L.jpg', source)
+        self.assertEqual(read.call_count, 1)
+        origin = Request('https://covers.openlibrary.org/b/id/12345-L.jpg')
+        guard = catalog.SafeRedirect()
+        guard.redirect_request(origin, None, 302, '', {}, 'https://archive.org/download/l_covers_0001/l_covers_0001_01.zip/0000012345-L.jpg')
+        for url in ('https://archive.org/download/other/file', 'https://127.0.0.1/image.jpg',
+                    'https://ia12345.us.archive.org/view_archive.php?archive=/etc/passwd&file=123-L.jpg'):
+            with self.assertRaises(ValueError):
+                guard.redirect_request(origin, None, 302, '', {}, url)
 
     def test_cover_is_separate_from_reversible_issue_pages(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -57,6 +57,15 @@ CREATE TABLE IF NOT EXISTS tpb_jobs (
     checks TEXT NOT NULL DEFAULT '[]',
     staged TEXT
 );
+CREATE TABLE IF NOT EXISTS tpb_cover_updates (
+    book_id INTEGER PRIMARY KEY REFERENCES tpb_books(id) ON DELETE CASCADE,
+    revision INTEGER NOT NULL,
+    isbn TEXT NOT NULL,
+    sha TEXT NOT NULL REFERENCES tpb_cover_assets(sha),
+    width INTEGER NOT NULL,
+    height INTEGER NOT NULL,
+    source TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS tpb_builds (
     book_id INTEGER NOT NULL,
     revision INTEGER NOT NULL,

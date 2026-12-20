@@ -282,6 +282,10 @@
 :root.dark-mode #tpb-panel .tpb-complete { color: #91ea9b; }
 #tpb-panel .tpb-error { color: inherit; border-left: 3px solid #be6541; padding-left: .5rem; }
 #tpb-panel .tpb-cover-review:empty { display: none; }
+#tpb-panel .tpb-cover-review { border-top: 1px solid var(--border-color); padding-top: .75rem; min-width: 0; }
+#tpb-panel .tpb-cover-review article { margin-block: .5rem; }
+#tpb-panel .tpb-cover-review article img { max-width: min(100%, 12rem); }
+#tpb-panel .tpb-cover-review button { margin-block: .15rem; }
 
 /* Restyle only the main issue list, not the native management dialogs.
    Real native row nodes and buttons remain in place for task/socket updates. */
