@@ -15,7 +15,7 @@ from backend.internals.db import DB_SCHEMA
 from frontend.api import api
 
 
-class LibraryTests(unittest.TestCase):
+class LibraryFixture(unittest.TestCase):
     url = '/api/volumes/1/tpbs'
 
     def setUp(self):
@@ -68,6 +68,8 @@ class LibraryTests(unittest.TestCase):
         self.assertEqual(response.status_code, status, response.data)
         return response.json['result']
 
+
+class LibraryTests(LibraryFixture):
     def test_cross_series_preview_save_and_read(self):
         original = [p.read_bytes() for p in self.paths]
         before = self.db.connection.total_changes

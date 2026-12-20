@@ -1,5 +1,6 @@
 """Local, offline Playwright smoke test. Run from repo root with PYTHONPATH=."""
 
+import json
 from pathlib import Path
 from shutil import which
 from tempfile import TemporaryDirectory
@@ -86,6 +87,24 @@ def smoke(browser, width):
         page.click('#tpb-submit')
         page.wait_for_selector('#tpb-books li')
         assert 'Action Comics' in page.locator('#tpb-books li').first.inner_text()
+        with page.expect_download() as exported:
+            page.click('#tpb-export')
+        portable = json.loads(exported.value.path().read_text())
+        assert portable['books'][0]['issues'] == [{'comicvine_id': 502}, {'comicvine_id': 501}]
+        page.click('#tpb-boundaries')
+        page.fill('#tpb-range input[name=bookTitle]', 'Second')
+        page.fill('#tpb-range input[name=first]', '1')
+        page.fill('#tpb-range input[name=last]', '1')
+        page.click('#tpb-range button')
+        page.click('#tpb-map-submit')
+        page.get_by_text('Confirm 2 books').click()
+        page.wait_for_selector('#tpb-books article:nth-child(2)')
+        page.set_input_files('#tpb-file', exported.value.path())
+        page.click('#tpb-map-submit')
+        page.get_by_text('Remove from shelf · Second').wait_for()
+        page.get_by_text('Confirm 1 books').click()
+        page.wait_for_selector('#tpb-books li')
+        assert page.locator('#tpb-books article').count() == 1
         page.get_by_role('button', name='Issues', exact=True).click()
         assert page.locator('#issues-list tr').count() == 1
         assert page.locator('#volume-issues').is_visible()

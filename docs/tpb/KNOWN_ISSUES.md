@@ -9,3 +9,5 @@ Le type secondaire est limité aux marqueurs Annual/Special en fin de titre de s
 Le contrôle local porte sur le chemin absolu, la racine, l'absence de lien symbolique, l'extension média, la lisibilité et la taille non nulle. Les archives ne sont pas ouvertes à cette étape. Un fichier partagé est indiqué séparément. verified_tpb_ids reste vide jusqu'à l'implémentation des index vérifiés. acquisition indique la couverture de la file SQLite (queued, none, unknown), sans certifier l'état du client.
 
 Interface manuelle uniquement. Safari iPhone et les grandes bibliothèques restent à tester. L'éditeur charge les volumes via l'API native puis les issues de la série sélectionnée. La fiche dédiée, les couvertures et les opérations de lot ne sont pas encore disponibles.
+
+Les plages avec trous et les références Pullbox composées uniquement d'identifiants locaux ne sont pas devinées. Corriger le brouillon avec les identifiants ComicVine des issues. 500 livres, 500 membres par livre et 5 000 références par carte au maximum. Import limité à 4 Mio. Les couvertures distantes éventuelles restent des métadonnées sans téléchargement.

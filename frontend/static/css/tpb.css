@@ -98,3 +98,22 @@
 	gap: 1rem;
 	margin-top: 1rem;
 }
+#tpb-map details, #tpb-map-review article {
+	margin-block: 1rem;
+}
+#tpb-map summary {
+	cursor: pointer;
+}
+#tpb-raw {
+	display: block;
+	width: 100%;
+	margin-block: .75rem;
+	padding: .75rem;
+	border: 1px solid var(--border-color);
+	background: var(--background-color);
+	color: inherit;
+	font-size: 1rem;
+}
+#tpb-map-order span {
+	flex: 1 1 14rem;
+}

@@ -27,6 +27,11 @@ CREATE TABLE IF NOT EXISTS tpb_members (
     UNIQUE (book_id, issue_cv)
 );
 CREATE INDEX IF NOT EXISTS tpb_issue ON tpb_members(issue_cv);
+CREATE TABLE IF NOT EXISTS tpb_details (
+    book_id INTEGER PRIMARY KEY REFERENCES tpb_books(id) ON DELETE CASCADE,
+    position INTEGER NOT NULL,
+    metadata TEXT NOT NULL
+);
 """
 
 
@@ -89,7 +94,8 @@ def read_books(db: Cursor, series_cv: int, book_id: Optional[int] = None) -> Lis
         SELECT b.*, m.issue_cv FROM tpb_books b
         JOIN tpb_members m ON m.book_id = b.id
         WHERE b.series_cv = ? AND (? IS NULL OR b.id = ?)
-        ORDER BY b.id, m.position
+        ORDER BY COALESCE((SELECT position FROM tpb_details WHERE book_id=b.id), 500),
+                 b.id, m.position
     """, (series_cv, book_id, book_id))
     books: List[dict] = []
     for row in rows:
@@ -108,6 +114,11 @@ def save_book(db: Cursor, book: Definition, book_id: Optional[int] = None,
     values = (book.title, book.volume, book.isbn, book.series_cv)
     db.execute('SAVEPOINT tpb_save')
     try:
+        if book.volume is not None and db.execute("""
+            SELECT 1 FROM tpb_books WHERE series_cv=? AND volume=?
+            AND id IS NOT ?
+        """, (book.series_cv, book.volume, book_id)).fetchone():
+            raise Conflict('Duplicate TPB volume')
         if book_id is None:
             db.execute("""
                 INSERT INTO tpb_books(title, volume, isbn, series_cv)

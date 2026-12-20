@@ -1,0 +1,211 @@
+"""Pullbox maps.resolve, stable_id and operator preview adapted for Kapowarr.
+
+Pullbox (Adam and contributors, GPL-3.0-or-later) and Tankarr operator_map
+(Vitoronzo De Francesco and contributors, GPL-3.0-only), see PORTING_MAP.md.
+"""
+
+import hashlib
+import json
+import re
+from dataclasses import asdict
+from datetime import date
+from sqlite3 import Cursor
+
+from backend.features.tpb.books import Conflict, Definition, positive, read_books, save_book
+from backend.features.tpb.library import issue_kind, reference_cv, resolve
+from backend.features.tpb.service import _describe, _series
+
+TEXT_FIELDS = {'publisher', 'language', 'edition', 'publisher_cover', 'summary',
+               'confidence', 'evidence', 'missing_extras', 'published'}
+FIELDS = TEXT_FIELDS | {'book_id', 'collection_cv', 'creators', 'volume', 'title',
+                        'issues', 'issue_range', 'isbn'}
+ROLES = {'Writer', 'Penciller', 'Inker', 'Colorist', 'CoverArtist', 'Editor', 'Letterer'}
+
+
+def digest(value):
+    return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+
+
+def stable_id(isbn, collection_cv=None, title=''):
+    seed = (('isbn', isbn) if isbn else ('cv', collection_cv) if collection_cv
+            else ('title', ' '.join(re.findall(r'\w+', title.casefold()))))
+    return 1_000_000 + int(digest(seed)[:12], 16)
+
+
+def _metadata(raw, book):
+    info = {k: v for k, v in raw.items() if k not in
+            ('issues', 'issue_range', 'title', 'isbn', 'volume') and v is not None}
+    for key in TEXT_FIELDS & info.keys():
+        if not isinstance(info[key], str) or len(info[key]) > 4000:
+            raise ValueError('Invalid ' + key)
+    if info.get('confidence', 'manual') not in ('verified', 'manual', 'estimated'):
+        raise ValueError('Invalid confidence')
+    if info.get('confidence') == 'verified' and not info.get('evidence', '').strip():
+        raise ValueError('Include the source for verified boundaries')
+    if info.get('edition', 'paperback') not in (
+            'paperback', 'hardcover', 'deluxe', 'omnibus', 'compendium', 'variant'):
+        raise ValueError('Invalid edition')
+    if not re.fullmatch('[a-z]{2}', info.get('language', 'en')):
+        raise ValueError('Invalid language')
+    if 'published' in info:
+        date.fromisoformat(info['published'])
+    creators = info.get('creators', {})
+    if (not isinstance(creators, dict) or creators.keys() - ROLES
+            or any(not isinstance(v, str) or len(v) > 4000 for v in creators.values())):
+        raise ValueError('Invalid creators')
+    if 'collection_cv' in info:
+        positive(info['collection_cv'])
+    if 'book_id' in info and positive(info['book_id']) < 1_000_000:
+        raise ValueError('Invalid Pullbox book_id')
+    if not book.volume and 'book_id' not in info:
+        info['book_id'] = stable_id(book.isbn, info.get('collection_cv'), book.title)
+    return info
+
+
+def _reference(db, ref):
+    if not isinstance(ref, dict):
+        raise ValueError('Expected an issue reference')
+    if ref.get('comicvine_id') is not None:
+        if ref.keys() - {'comicvine_id', 'number', 'issue_id', 'series_id', 'series_name'}:
+            raise ValueError('Unknown Pullbox reference field')
+        return positive(ref['comicvine_id'])
+    if ref.get('issue_id') is not None or ref.get('series_id') is not None:
+        raise ValueError('Replace Pullbox local IDs with a ComicVine issue ID')
+    return reference_cv(db, {k: v for k, v in ref.items() if v is not None})
+
+
+def _definitions(db, volume_id, series_cv, data):
+    if isinstance(data, dict) and set(data) == {'books'}:
+        data = data['books']
+    if not isinstance(data, list) or len(data) > 500:
+        raise ValueError('Expected up to 500 books')
+    numbers = {}
+    for row in db.execute("""
+        SELECT i.comicvine_id, i.issue_number, v.title, v.special_version
+        FROM issues i JOIN volumes v ON v.id=i.volume_id WHERE v.id=?
+    """, (volume_id,)):
+        cv, number, title, special = row
+        if issue_kind(title, number, special) == 'issue':
+            numbers[number] = cv if number not in numbers else None
+
+    seen_ids, volumes = set(), set()
+    count = 0
+    for raw in data:
+        if not isinstance(raw, dict) or raw.keys() - FIELDS:
+            raise ValueError('Invalid or unknown book fields')
+        refs, bounds = raw.get('issues', []), raw.get('issue_range')
+        if not isinstance(refs, list) or bool(refs) == (bounds is not None):
+            raise ValueError('Specify ordered issues or one inclusive issue_range')
+        if bounds is not None:
+            if (not isinstance(bounds, list) or len(bounds) != 2 or
+                    any(type(n) is not int for n in bounds) or
+                    not 0 <= bounds[1] - bounds[0] < 500):
+                raise ValueError('Invalid range (maximum 500 issues)')
+            ids = []
+            for n in range(bounds[0], bounds[1] + 1):
+                if not numbers.get(str(n)):
+                    raise ValueError(f'Unknown or ambiguous #{n}. Specify exact ComicVine IDs')
+                ids.append(numbers[str(n)])
+        else:
+            ids = [_reference(db, r) for r in refs]
+        count += len(ids)
+        if count > 5000:
+            raise ValueError('Maximum 5,000 issue references per map')
+        book = Definition(series_cv, raw.get('title'), tuple(ids),
+                          raw.get('volume'), raw.get('isbn', ''))
+        info = _metadata(raw, book)
+        if book.volume:
+            if book.volume in volumes:
+                raise ValueError('Duplicate TPB volume')
+            volumes.add(book.volume)
+        if 'book_id' in info:
+            if info['book_id'] in seen_ids:
+                raise ValueError('Duplicate collection identity')
+            seen_ids.add(info['book_id'])
+        yield book, info
+
+
+def _portable(book, info):
+    result = dict(info, title=book['title'], volume=book['volume'], isbn=book['isbn'],
+                  issues=[{'comicvine_id': i} for i in book['issues']])
+    if not book['volume'] and 'book_id' not in result:
+        # Unnumbered native books can share a title. Keep a stable address.
+        result['book_id'] = stable_id('', title='kapowarr ' + str(book['id']))
+    return result
+
+
+def _existing(db, series_cv):
+    info = {row[0]: json.loads(row[1]) for row in db.execute("""
+        SELECT d.book_id, d.metadata FROM tpb_details d JOIN tpb_books b
+        ON b.id=d.book_id WHERE b.series_cv=?
+    """, (series_cv,))}
+    return [(book, _portable(book, info.get(book['id'], {})))
+            for book in read_books(db, series_cv)]
+
+
+def export_map(db: Cursor, volume_id: int) -> dict:
+    return {'books': [raw for _, raw in _existing(db, _series(db, volume_id))]}
+
+
+def _key(raw):
+    return raw.get('book_id') or raw['volume']
+
+
+def boundaries(db: Cursor, volume_id: int, data, token=None) -> dict:
+    """Replace only the selected shelf, after re-resolving the reviewed snapshot."""
+    series_cv = _series(db, volume_id)
+    old = _existing(db, series_cv)
+    existing = {_key(raw): (book, raw) for book, raw in old}
+    if len(existing) != len(old):
+        raise Conflict('Resolve duplicate volume numbers before importing')
+    proposed = list(_definitions(db, volume_id, series_cv, data))
+    items = resolve(db, (cv for book, _ in proposed for cv in book.issues))
+    if any(i.get('kind') in ('tpb', 'omnibus', 'hard-cover') for i in items.values()):
+        raise ValueError('A collection cannot be used as a single issue')
+    rows = [_portable(asdict(book), info) for book, info in proposed]
+    keys = {_key(row) for row in rows}
+    removed = [book for book, raw in old if _key(raw) not in keys]
+    snapshot = digest([series_cv, old, rows, items])
+    if token is None:
+        preview = []
+        for (book, info), row in zip(proposed, rows):
+            previous = existing.get(_key(row))
+            change = 'Add' if previous is None else 'Keep' if previous[1] == row else 'Update'
+            preview.append(dict(_describe(asdict(book), items), change=change, **info))
+        return dict(token=snapshot, books=preview, removed=[b['title'] for b in removed])
+    if token != snapshot:
+        raise Conflict('Series or draft changed. Preview again')
+
+    db.execute('SAVEPOINT tpb_map')
+    try:
+        # Acquire the writer before rechecking the shelf, without holding it during I/O.
+        db.execute('UPDATE tpb_books SET revision=revision WHERE 0')
+        if old != _existing(db, series_cv) or series_cv != _series(db, volume_id):
+            raise Conflict('Book boundaries changed. Preview again')
+        for book in removed:
+            db.execute('DELETE FROM tpb_books WHERE id=?', (book['id'],))
+        for row in rows:
+            previous = existing.get(_key(row))
+            if previous and previous[1]['volume'] != row['volume']:
+                db.execute('UPDATE tpb_books SET volume=NULL WHERE id=?', (previous[0]['id'],))
+        for position, ((book, info), row) in enumerate(zip(proposed, rows)):
+            previous = existing.get(_key(row))
+            if previous is None:
+                key = save_book(db, book)
+            else:
+                current, before = previous
+                key = current['id']
+                if before != row:
+                    save_book(db, book, key, current['revision'])
+            db.execute("""
+                INSERT OR REPLACE INTO tpb_details(book_id, position, metadata)
+                VALUES (?, ?, ?)
+            """, (key, position, json.dumps(info)))
+        if rows != export_map(db, volume_id)['books']:
+            raise Conflict('Saved map did not match preview')
+    except BaseException:
+        db.execute('ROLLBACK TO tpb_map')
+        raise
+    finally:
+        db.execute('RELEASE tpb_map')
+    return {'saved': len(rows)}

@@ -31,3 +31,9 @@ Toutes les routes utilisent l'authentification API Kapowarr. Sous /api/volumes/{
 ```
 
 volume et isbn sont facultatifs. Le champ issues à l'entrée accepte des références CV ou les quatre champs de rapprochement exact. Une référence CV explicite prime. La validation exige une issue déjà cataloguée, même quand son fichier manque. Lors d'une modification, renvoyer seulement les références, les champs éditables et la révision. Chaque lecture donne le détail actuel et les compteurs owned_count (avec fichiers partagés) et individual_count (au moins une association individuelle). Ces compteurs ne certifient pas le contenu des archives.
+
+## Book Boundaries
+
+Sous /api/volumes/{id}/tpbs/boundaries, GET exporte {"books":[...]}. POST reçoit cet objet ou une liste et renvoie un aperçu avec token. PUT reçoit {"map":...,"token":"..."} et remplace toute la liste de cette série après relecture. Un jeton périmé entraîne un 409. Les livres absents sont explicitement indiqués avant validation. Les fichiers natifs restent intacts.
+
+Exemple de plage locale, {"books":[{"title":"First Light","volume":1,"issue_range":[1,4]}]}. Les deux bornes sont incluses. Les numéros entiers réguliers doivent exister sans ambiguïté dans la série sélectionnée. L'export utilise toujours des listes ordonnées de références ComicVine. Un CV explicite absent du catalogue reste en attente. Les book_id de Pullbox sont distincts des id Kapowarr. La table additionnelle tpb_details garde position et métadonnées bibliographiques sans remplacer les associations natives. Les anciennes définitions restent lisibles.

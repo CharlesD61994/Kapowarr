@@ -5,9 +5,35 @@
 <section id="tpb-panel" aria-label="Trade paperbacks" hidden>
 	<div class="tpb-row" id="tpb-actions">
 		<h2>Trade paperbacks</h2>
+		<button id="tpb-boundaries">Boundaries</button>
+		<button id="tpb-import">Import JSON</button>
+		<input id="tpb-file" type="file" accept=".json,application/json" hidden>
+		<button id="tpb-export">Export JSON</button>
 		<button id="tpb-new" class="tpb-primary">Add TPB</button>
 	</div>
 	<p role="status" id="tpb-status"></p>
+	<fieldset id="tpb-map" hidden>
+		<legend>Book Boundaries</legend>
+		<p>Arrange books for this series. The reviewed list replaces the current shelf. Original files stay in place.</p>
+		<ol id="tpb-map-order"></ol>
+		<form id="tpb-range" class="tpb-fields">
+			<label>Book title<input required maxlength="230" name="bookTitle"></label>
+			<label>Volume (optional)<input type="number" name="volume" min="1" max="999999"></label>
+			<label>First issue<input type="number" name="first" required></label>
+			<label>Last issue<input type="number" name="last" required></label>
+			<button>Add range</button>
+		</form>
+		<details id="tpb-json">
+			<summary>Edit JSON</summary>
+			<textarea id="tpb-raw" spellcheck="false" rows="12" aria-label="Book boundaries JSON"></textarea>
+			<button id="tpb-parse">Update list</button>
+		</details>
+		<div id="tpb-map-review"></div>
+		<div class="tpb-row">
+			<button id="tpb-map-cancel">Cancel</button>
+			<button id="tpb-map-submit" class="tpb-primary">Preview boundaries</button>
+		</div>
+	</fieldset>
 	<form id="tpb-form" hidden>
 		<fieldset>
 			<legend>Book details</legend>

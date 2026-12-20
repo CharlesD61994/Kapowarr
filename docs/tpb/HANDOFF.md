@@ -23,3 +23,7 @@ frontend/templates/tpb.html, frontend/static/{css/tpb.css,js/tpb.js} et les deux
 Voir DEPLOYMENT.md. .github/workflows/tpb-dev.yml, .github/scripts/, Dockerfile, .dockerignore et l'écran Status couvrent le build et la promotion GHCR. 27 tests passés dans l'image locale et validation du Compose. Confirmer le run du dernier SHA dans GitHub Actions avant d'utiliser dev. Le webhook est désactivé par défaut. Aucun déploiement Coolify effectué.
 
 Prochaine étape fonctionnelle, Boundaries et JSON Pullbox. Préserver book_id et les champs bibliographiques de P, rejeter les anciennes références locales sans preuve, prévisualiser les conflits de séries et tester l'aller-retour avant toute opération sur les archives.
+
+## Étape 4 validée
+
+Depuis TPBs, Boundaries édite la liste de lecture de la série. Ajouter une plage inclusive ou modifier le JSON, vérifier les ajouts, changements et retraits, puis confirmer. Import JSON et Export JSON utilisent le format Pullbox. Les anciennes clés locales sans CV exigent une correction. backend/features/tpb/boundaries.py et books.py, frontend/tpb.py, templates/tpb.html, static/js/tpb.js et static/css/tpb.css portent le changement. 31 tests Python réussis, parcours Chromium à 390 et 1280 px réussi, y compris export, ajout de plage et réimport. Prochaine étape, produire des CBZ réversibles en dehors des racines natives.

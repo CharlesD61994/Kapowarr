@@ -28,3 +28,5 @@ docker run --rm --network none -v "$PWD/tests:/app/tests:ro" kapowarr-tpb:local-
 ```
 
 Le constructeur de développement utilise un proxy TLS. Ajouter dans cet environnement l'option de build `--secret id=build_ca,src=/etc/ssl/certs/ca-certificates.crt` pour monter les autorités publiques pendant pip wheel. Résultat du test dans l'image Python 3.13, V1.3.2 smoke-test et 27 tests réussis. Les simulations hors ligne couvrent publication initiale, ancien commit, réexécution et refus d'accès. Elles ne confirment pas les permissions GitHub.
+
+Étape 4. Suite complète de 31 tests réussie, dont quatre scénarios dans tests/Tbackend/features/tpb_boundaries.py. Vérifications des plages, de l'ordre de lecture, de l'aller-retour bibliographique, des références étrangères, des aperçus obsolètes et d'un abandon SQL simulé. Parcours de tests/browser/tpb_smoke.py réussi à 390 et 1280 px, avec export sur disque temporaire et réimport.
