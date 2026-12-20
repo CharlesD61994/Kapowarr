@@ -1,0 +1,100 @@
+#tpb-tabs {
+	display: flex;
+	padding-inline: clamp(1rem, 3.75vw, 2rem);
+}
+#tpb-tabs button {
+	padding: .8rem 1.3rem;
+	color: inherit;
+	font: inherit;
+	border-bottom: 3px solid transparent;
+}
+#tpb-tabs [aria-pressed="true"] {
+	border-color: var(--accent-color);
+	font-weight: 700;
+}
+#volume-issues[hidden], #tpb-panel [hidden], #tpb-panel[hidden] {
+	display: none;
+}
+#tpb-panel {
+	background: var(--background-color);
+	color: var(--text-color);
+	padding: clamp(1rem, 3.75vw, 2rem);
+	overflow-wrap: anywhere;
+	flex: 1;
+}
+#tpb-panel :is(button, input, select) {
+	min-height: 44px;
+	border-radius: 5px;
+	padding: .5rem .8rem;
+	font: inherit;
+	color: inherit;
+	background: var(--background-color);
+	border: 1px solid var(--border-color);
+}
+#tpb-panel button:not(:disabled):hover {
+	border-color: var(--accent-color);
+}
+#tpb-panel button:disabled {
+	opacity: .45;
+	cursor: default;
+}
+#tpb-panel .tpb-primary {
+	background: var(--accent-color);
+	color: #272727;
+	border-color: transparent;
+	font-weight: 500;
+}
+#tpb-panel :is(input, select) {
+	width: 100%;
+	margin-top: .4rem;
+	font-size: 1rem;
+}
+#tpb-panel :is(fieldset, article) {
+	min-width: 0;
+	border: 1px solid var(--border-color);
+	padding: 1rem;
+	border-radius: .5rem;
+}
+#tpb-panel :is(legend, h2, h3) {
+	font-size: 1.2rem;
+	font-weight: 500;
+}
+#tpb-panel :is(.tpb-row, .tpb-fields, li) {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: .5rem;
+}
+#tpb-panel :is(.tpb-row, li) {
+	justify-content: space-between;
+}
+#tpb-panel .tpb-fields {
+	align-items: flex-end;
+	margin-block: .75rem 1rem;
+}
+#tpb-panel label, #tpb-order span {
+	flex: 1 1 12rem;
+	min-width: 0;
+}
+#tpb-panel ol {
+	padding: 0;
+	margin: .75rem 0;
+}
+#tpb-panel li {
+	padding: .4rem 0;
+	border-top: 1px solid var(--border-color);
+}
+#tpb-panel progress {
+	width: 100%;
+	margin-top: .5rem;
+	accent-color: var(--accent-color);
+}
+#tpb-status:not(:empty) {
+	margin-block: .9rem;
+}
+#tpb-books {
+	display: grid;
+	grid-template-columns: repeat(auto-fill, minmax(min(100%, 22rem), 1fr));
+	gap: 1rem;
+	margin-top: 1rem;
+}

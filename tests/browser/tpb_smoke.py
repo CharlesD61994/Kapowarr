@@ -1,0 +1,102 @@
+"""Local, offline Playwright smoke test. Run from repo root with PYTHONPATH=."""
+
+from pathlib import Path
+from shutil import which
+from tempfile import TemporaryDirectory
+from urllib.parse import urlsplit
+
+from flask import Flask
+from playwright.sync_api import sync_playwright
+
+from backend.internals.db import close_db, get_db, set_db_location, setup_db
+from backend.internals.settings import Settings
+from frontend.api import api
+from frontend.ui import ui
+
+
+def smoke(browser, width):
+    with TemporaryDirectory() as tmp:
+        set_db_location(tmp)
+        root = Path(tmp).resolve()
+        frontend = Path('frontend').resolve()
+        app = Flask(__name__, template_folder=str(frontend / 'templates'),
+                    static_folder=str(frontend / 'static'))
+        app.register_blueprint(api, url_prefix='/api')
+        app.register_blueprint(ui)
+        app.teardown_appcontext(close_db)
+        app.testing = True
+        with app.app_context():
+            setup_db()
+            key = Settings().sv.api_key
+            db = get_db()
+            db.execute('INSERT INTO root_folders VALUES (1, ?)', (str(root),))
+            for i, title in enumerate(['Superman', 'Action Comics'], 1):
+                folder = root / title
+                folder.mkdir()
+                path = folder / '1.cbz'
+                path.write_bytes(b'fixture')
+                db.execute("""INSERT INTO volumes
+                    (id, title, year, comicvine_id, root_folder, folder)
+                    VALUES (?, ?, 2023, ?, 1, ?)""", (i, title, i, str(folder)))
+                db.execute("""INSERT INTO issues
+                    (id, comicvine_id, volume_id, issue_number,
+                     calculated_issue_number, monitored)
+                    VALUES (?, ?, ?, '1', 1, 0)""", (i, 500 + i, i))
+                db.execute('INSERT INTO files VALUES (?, ?, 7)', (i, str(path)))
+                db.execute('INSERT INTO issues_files VALUES (?, ?, 0)', (i, i))
+
+        client = app.test_client()
+
+        def handle(route):
+            req = route.request
+            url = urlsplit(req.url)
+            if url.hostname != 'fixture.test' or url.path.endswith('/cover'):
+                return route.abort()
+            if url.path in ('/api/system/status', '/api/system/tasks'):
+                return route.fulfill(json={'result': []})
+            res = client.open(url.path + '?' + url.query, method=req.method,
+                              data=req.post_data, content_type=req.headers.get('content-type'))
+            route.fulfill(status=res.status_code, body=res.data, content_type=res.content_type)
+            res.close()
+
+        page = browser.new_page(viewport={'width': width, 'height': 844})
+        page.set_default_timeout(5000)
+        errors = []
+        page.on('pageerror', lambda e: errors.append(str(e)))
+        page.route('**/*', handle)
+        page.add_init_script("""window.io = () => ({on() {}, connect() {}});
+            localStorage.kapowarr = JSON.stringify({api_key: '%s', last_login: Date.now()/1000});
+        """ % key)
+        page.goto('http://fixture.test/volumes/1')
+        page.get_by_role('button', name='TPBs', exact=True).click()
+        page.get_by_text('No TPBs yet.', exact=False).wait_for()
+        page.click('#tpb-new')
+        page.fill('#tpb-title', 'Crossroads')
+        page.click('#tpb-add')
+        page.select_option('#tpb-series', '2')
+        page.click('#tpb-add')
+        page.click('#tpb-submit')
+        page.get_by_text('2 / 2 with local files', exact=False).wait_for()
+        assert page.eval_on_selector('#tpb-panel', 'p => p.scrollWidth <= p.clientWidth')
+        page.click('#tpb-submit')
+        page.click('#tpb-books button')
+        page.get_by_role('button', name='Up Action Comics', exact=False).click()
+        page.click('#tpb-submit')
+        page.get_by_text('Save TPB', exact=True).wait_for()
+        page.click('#tpb-submit')
+        page.wait_for_selector('#tpb-books li')
+        assert 'Action Comics' in page.locator('#tpb-books li').first.inner_text()
+        page.get_by_role('button', name='Issues', exact=True).click()
+        assert page.locator('#issues-list tr').count() == 1
+        assert page.locator('#volume-issues').is_visible()
+        assert not errors, errors
+        print('Passed', width)
+        page.close()
+
+
+if __name__ == '__main__':
+    with sync_playwright() as playwright:
+        chromium = playwright.chromium.launch(executable_path=which('chromium'))
+        for viewport in (390, 1280):
+            smoke(chromium, viewport)
+        chromium.close()

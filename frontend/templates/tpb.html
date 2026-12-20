@@ -1,0 +1,34 @@
+<div id="tpb-tabs" role="group" aria-label="Volume view">
+	<button type="button" aria-controls="volume-issues" aria-pressed="true">Issues</button>
+	<button type="button" aria-controls="tpb-panel" aria-pressed="false">TPBs</button>
+</div>
+<section id="tpb-panel" aria-label="Trade paperbacks" hidden>
+	<div class="tpb-row" id="tpb-actions">
+		<h2>Trade paperbacks</h2>
+		<button id="tpb-new" class="tpb-primary">Add TPB</button>
+	</div>
+	<p role="status" id="tpb-status"></p>
+	<form id="tpb-form" hidden>
+		<fieldset>
+			<legend>Book details</legend>
+			<div class="tpb-fields">
+				<label>Title<input id="tpb-title" required maxlength="230"></label>
+				<label>Volume (optional)<input id="tpb-volume" type="number" inputmode="numeric" min="1" max="999999"></label>
+				<label>ISBN (optional)<input id="tpb-isbn" maxlength="40"></label>
+			</div>
+			<h3>Reading order</h3>
+			<div class="tpb-fields">
+				<label>Series<select id="tpb-series"></select></label>
+				<label>Issue<select id="tpb-issue"></select></label>
+				<button type="button" id="tpb-add">Add issue</button>
+			</div>
+			<ol id="tpb-order"></ol>
+			<div id="tpb-review"></div>
+			<div class="tpb-row">
+				<button type="button" id="tpb-cancel">Cancel</button>
+				<button class="tpb-primary" id="tpb-submit">Preview</button>
+			</div>
+		</fieldset>
+	</form>
+	<div id="tpb-books"></div>
+</section>

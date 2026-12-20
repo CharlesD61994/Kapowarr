@@ -953,7 +953,10 @@ function showInfoWindow(window) {
 usingApiKey()
 .then(api_key => {
 	fetchAPI(`/volumes/${volume_id}`, api_key)
-	.then(json => fillPage(json.result, api_key))
+	.then(json => {
+		fillPage(json.result, api_key);
+		setupTPBs(json.result, api_key);
+	})
 	.catch(e => {
 		if (e.status === 404)
 			window.location.href = `${url_base}/`
