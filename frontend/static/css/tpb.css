@@ -350,3 +350,15 @@
 		gap: .9rem;
 	}
 }
+
+#tpb-panel .tpb-catalog-candidate {
+    border: 1px solid var(--border-color);
+    border-radius: .55rem;
+    padding: .8rem;
+    margin-block: .65rem;
+    overflow-wrap: anywhere;
+}
+#tpb-panel .tpb-catalog-candidate label { display: flex; flex-direction: column; gap: .25rem; margin-block: .3rem; }
+#tpb-panel .tpb-catalog-candidate select { width: 100%; min-width: 0; }
+#tpb-panel .tpb-catalog-candidate button { margin: .3rem .3rem .15rem 0; }
+#tpb-panel #tpb-scan-status { margin-block: .6rem; }

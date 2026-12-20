@@ -4,7 +4,7 @@ from io import BytesIO
 
 from flask import request, send_file
 
-from backend.features.tpb import catalog, covers
+from backend.features.tpb import catalog, covers, discovery
 
 from backend.features.tpb.books import Conflict
 from backend.features.tpb.boundaries import boundaries, export_map
@@ -17,6 +17,7 @@ from backend.internals.db import get_db
 def register_tpb(api, auth, return_api):
     base = '/volumes/<int:volume_id>/tpbs'
 
+    @api.route(base + '/discovery', methods=['GET', 'POST'], defaults={'action': 'discovery'})
     @api.route(base + '/isbn', methods=['POST'], defaults={'action': 'isbn'})
     @api.route(base + '/<int:book_id>/cover', methods=['GET', 'POST', 'PUT'], defaults={'action': 'cover'})
     @api.route(base + '/jobs', methods=['GET'], defaults={'action': 'jobs'})
@@ -33,6 +34,10 @@ def register_tpb(api, auth, return_api):
     def api_tpbs(volume_id, book_id=None, preview=False, mapping=False, action=None, cv=None):
         db = get_db()
         try:
+            if action == 'discovery':
+                if request.method in ('GET', 'HEAD'):
+                    return return_api(discovery.review(db, volume_id))
+                return return_api(discovery.advance(db, volume_id, request.get_json(silent=True)))
             if action == 'isbn':
                 data = request.get_json(silent=True)
                 if not isinstance(data, dict) or set(data) != {'isbn'}:

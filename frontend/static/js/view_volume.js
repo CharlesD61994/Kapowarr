@@ -349,12 +349,13 @@ function autosearchIssue(issue_id, api_key) {
 //
 // Manual search
 //
-function showManualSearch(api_key, issue_id=null) {
+function showManualSearch(api_key, issue_id=null, target_volume_id=volume_id) {
 	// Display searching message
 	const message = document.querySelector('#searching-message');
 	const table = document.querySelector('#search-result-table');
 	const tbody = table.querySelector('tbody');
 
+	message.textContent = "Searching…";
 	hide([table], [message]);
 
 	// Show window
@@ -410,7 +411,7 @@ function showManualSearch(api_key, issue_id=null) {
 				blocklist_button.onclick =
 					e => blockManualSearch(
                         result.link, result.display_title,
-                        volume_id, issue_id,
+                        target_volume_id, issue_id,
 						blocklist_button,
 						match,
 						api_key
@@ -420,8 +421,11 @@ function showManualSearch(api_key, issue_id=null) {
 				blocklist_button.remove()
 		});
 
-		hide([message], [table]);
-	});
+        if (json.result.length) hide([message], [table]);
+        else message.textContent = 'No matching results.';
+    }).catch(() => {
+        message.textContent = 'Search failed. Please retry.';
+    });
 };
 
 function addManualSearch(link, indexer_id, force, button, api_key, issue_id=null) {

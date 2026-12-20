@@ -82,6 +82,10 @@ CREATE TABLE IF NOT EXISTS tpb_parts (
     FOREIGN KEY(book_id, revision) REFERENCES tpb_builds(book_id, revision)
 );
 CREATE INDEX IF NOT EXISTS tpb_parts_issue ON tpb_parts(issue_cv);
+CREATE TABLE IF NOT EXISTS tpb_discovery (
+    series_cv INTEGER PRIMARY KEY,
+    state TEXT NOT NULL
+);
 """
 
 

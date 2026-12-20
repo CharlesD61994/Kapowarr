@@ -6,6 +6,7 @@
 		<details class="tpb-menu" id="tpb-shelf-menu">
 			<summary aria-label="More TPB actions" title="More TPB actions">⋯</summary>
 			<div class="tpb-menu-content">
+				<button id="tpb-discover">Discover TPBs now</button>
 				<button id="tpb-import">Import JSON</button>
 				<button id="tpb-export">Export JSON</button>
 				<button id="tpb-find-covers" disabled>Find all missing covers</button>
@@ -15,10 +16,23 @@
 		<input id="tpb-file" type="file" accept=".json,application/json" hidden>
 	</div>
 	<p role="status" id="tpb-status"></p>
+	<button type="button" id="tpb-stop-scan" hidden>Stop scan</button>
 	<fieldset id="tpb-map" hidden>
 		<legend>Book Boundaries</legend>
 		<p>Arrange books for this series. The reviewed list replaces the current shelf. Original files stay in place.</p>
 		<ol id="tpb-map-order"></ol>
+        <details id="tpb-discovery">
+            <summary>Discover TPBs</summary>
+            <p>Review only editions with explicit collected issues. Your saved boundaries will not change until you confirm.</p>
+            <div class="tpb-row">
+                <button type="button" id="tpb-scan">Start / continue discovery</button>
+                <button type="button" id="tpb-restart-scan">Rescan catalogs</button>
+                <button type="button" id="tpb-refresh-scan">Refresh matches</button>
+                <button type="button" id="tpb-restore-scan" hidden>Restore rejected</button>
+            </div>
+            <p id="tpb-scan-status" role="status"></p>
+            <div id="tpb-scan-results"></div>
+        </details>
 		<form id="tpb-isbn-lookup" class="tpb-fields">
 			<label>ISBN-10 or ISBN-13<input id="tpb-lookup-code" inputmode="text" maxlength="40" required></label>
 			<button>Find by ISBN</button>

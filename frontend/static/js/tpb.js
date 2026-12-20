@@ -329,6 +329,9 @@ function setupTPBs(parent, apiKey) {
 				const check = checks.get(item.comicvine_id);
 				description.append(node('span', label(item)), node('small', source + (check ? ' · ' + check.reason : '')));
 				line.append(description);
+				if (!preview && !item.owned && item.issue_id && item.volume_id && item.acquisition !== 'queued' && typeof showManualSearch === 'function')
+					line.append(titleIcon(button('', () => showManualSearch(apiKey, item.issue_id, item.volume_id)),
+						'search.svg', 'Manual search ' + label(item)));
 				if (!preview && build?.recovered.includes(item.comicvine_id))
 					line.append(download('/' + book.id + '/archive/' + item.comicvine_id, 'Download issue'));
 				if (!preview && item.issue_id && item.volume_id === parent.id && typeof showIssueInfo === 'function')
@@ -360,15 +363,21 @@ function setupTPBs(parent, apiKey) {
 					secondary.push(button('Check sources', () => act('check')));
 					if (!build || restored) secondary.push(button('Edit', () => run(() => edit(book))));
 					if (book.owned_count !== total) {
-						const search = titleIcon(button('', () => run(() => searchMissing(book))),
-							'search.svg', 'Search missing issues');
-						search.disabled = !searchables(book).length;
-						if (search.disabled) {
-							search.title = 'No monitored, resolved missing issue is available for auto search';
-							const hint = node('small', 'Review missing issues below.');
-							hint.className = 'tpb-subtitle';
-							info.append(hint);
-						}
+						const eligible = searchables(book).length > 0;
+                        const search = titleIcon(button('', () => {
+                            if (eligible) return run(() => searchMissing(book));
+                            // No eligible auto-search does not mean no manual search.
+                            expanded.add(book.id);
+                            const toggle = heading.querySelector('.tpb-chevron');
+                            if (toggle?.getAttribute('aria-expanded') === 'false') {
+                                expanded.delete(book.id);
+                                toggle.click();
+                            }
+                            message.textContent = 'Search missing issues individually below. No monitoring changes required.';
+                        }), 'search.svg', eligible ? 'Search missing issues' : 'Review missing issues');
+                        if (!eligible) {
+                            search.title = 'Open the issues below to search individually, including unmonitored issues';
+                        }
 						actions.append(search);
 					}
 				}
@@ -556,6 +565,9 @@ function setupTPBs(parent, apiKey) {
 		raw.oninput();
 		showMap(parseMap());
 		el('isbn-results').replaceChildren();
+		el('scan-results').replaceChildren();
+		el('scan-status').textContent = '';
+		el('discovery').open = false;
 		el('lookup-code').value = '';
 		el('json').open = false;
 	}
@@ -604,9 +616,15 @@ function setupTPBs(parent, apiKey) {
 			output.replaceChildren();
 			const response = await sendAPI('POST', base + '/isbn', apiKey, {}, data);
 			const {result} = await response.json();
-			if (!result.candidates.length) output.append(node('p', 'No exact edition found. Try editing the map manually.'));
+			renderCandidates(result, output, false);
+		});
+	};
+    function renderCandidates(result, output, discovery) {
+        output.replaceChildren();
+			if (!result.candidates.length) output.append(node('p', discovery ? 'No new catalog-backed suggestions yet.' : 'No exact edition found. Try editing the map manually.'));
 			for (const candidate of result.candidates) {
 				const box = node('article', '');
+                box.className = 'tpb-catalog-candidate';
 				box.append(node('h3', (candidate.volume ? 'Vol. ' + candidate.volume + ' · ' : '') + candidate.title),
 					node('p', [candidate.isbn, candidate.edition, candidate.publisher, candidate.published].filter(Boolean).join(' · ')),
 					node('p', candidate.statement || 'No explicit collected issues found. Use the manual editor.'),
@@ -621,11 +639,18 @@ function setupTPBs(parent, apiKey) {
 					const labelNode = node('label', ref.series_name + ' #' + ref.number + (ref.year ? ' (' + ref.year + ')' : ''));
 					const select = node('select', '');
 					select.add(new Option(ref.matches.length ? 'Select the exact run' : 'Not in local catalog', ''));
-					for (const item of ref.matches) select.add(new Option(label(item), item.comicvine_id));
+					for (const item of ref.matches) select.add(new Option(label(item) + (item.owned === true ? ' · Owned' : item.owned === false ? ' · Missing' : ''), item.comicvine_id));
 					if (ref.matches.length === 1) select.value = ref.matches[0].comicvine_id;
 					labelNode.append(select);
 					box.append(labelNode);
-					return select;
+                    if (!ref.matches.length) {
+                        const link = node('a', 'Add series to library, then refresh matches');
+                        link.href = url_base + '/add';
+                        link.target = '_blank';
+                        link.rel = 'noopener';
+                        box.append(link);
+                    }
+                    return select;
 				});
 				const add = button('Add to draft', () => run(() => {
 					const refs = selectors.map((select, i) => candidate.refs[i].matches.find(m => m.comicvine_id === Number(select.value)));
@@ -642,6 +667,7 @@ function setupTPBs(parent, apiKey) {
 					if (candidate.publisher) book.publisher = candidate.publisher;
 					if (/^\d{4}-\d{2}-\d{2}$/.test(candidate.published)) book.published = candidate.published;
 					if (existing >= 0) {
+						if (discovery) throw Error('This ISBN is already in the draft.');
 						if (!window.confirm('Replace this ISBN in the draft? No saved TPB changes until you confirm boundaries.')) return;
 						if (list[existing].book_id) book.book_id = list[existing].book_id;
 						list[existing] = book;
@@ -657,19 +683,74 @@ function setupTPBs(parent, apiKey) {
 						list.splice(pos < 0 ? list.length : pos, 0, book);
 					}
 					showMap(list);
-					output.replaceChildren(node('p', 'Added to draft. Adjust book order with Up / Down, then preview boundaries.'));
+					if (discovery) {
+                        box.replaceChildren(node('p', 'Added to draft · ' + candidate.title));
+                    } else output.replaceChildren(node('p', 'Added to draft. Adjust book order with Up / Down, then preview boundaries.'));
 				}));
-				add.disabled = candidate.refs.some(r => !r.matches.length);
+				add.disabled = candidate.refs.some(r => !r.matches.length) ||
+                    (discovery && parseMap().some(b => b.isbn === candidate.isbn));
 				box.append(add);
-				output.append(box);
+                if (discovery) box.append(button('Reject suggestion', () => run(async () => {
+                    renderDiscovery(await scanRequest({action: 'reject', id: candidate.id}));
+                })));
+                output.append(box);
 			}
 			if (result.notices.length) {
 				const details = node('details', '');
 				details.append(node('summary', 'Catalog diagnostics'), ...result.notices.map(n => node('p', n)));
 				output.append(details);
 			}
-		});
-	};
+    }
+    let stopScan = false;
+    const discoveryURL = base + '/discovery';
+    async function scanRequest(body) {
+        const response = await sendAPI('POST', discoveryURL, apiKey, {}, body);
+        return (await response.json()).result;
+    }
+    function renderDiscovery(result) {
+        el('scan-status').textContent = (result.started ? result.scanned + ' ISBNs checked · ' +
+            result.queued + ' queued · ' + result.candidates.length + ' suggestions' +
+            (result.more ? ' · More to check' : ' · Scan finished') : 'Ready to scan') +
+            (result.notices.length ? ' · Some sources unavailable or limited' : '');
+        el('restore-scan').hidden = !result.rejected;
+        renderCandidates(result, el('scan-results'), true);
+    }
+    async function refreshDiscovery() {
+        renderDiscovery((await fetchAPI(discoveryURL, apiKey)).result);
+    }
+    async function discover(restart = false) {
+        stopScan = false;
+        el('stop-scan').hidden = false;
+        for (const id of ['scan', 'restart-scan', 'refresh-scan']) el(id).disabled = true;
+        try {
+            // Resumable batches keep each HTTP request bounded. Stop between batches.
+            for (let i = 0; i < 8 && !stopScan; i++) {
+                el('scan-status').textContent = 'Checking catalog batch…';
+                const result = await scanRequest({action: restart && i === 0 ? 'restart' : 'scan'});
+                renderDiscovery(result);
+                if (!result.more) break;
+            }
+        } finally {
+            el('stop-scan').hidden = true;
+            for (const id of ['scan', 'restart-scan', 'refresh-scan']) el(id).disabled = false;
+        }
+    }
+    // Run one-click discovery from the series page, in the existing reviewable draft.
+    el('discover').onclick = () => run(async () => {
+        openMap(JSON.stringify((await fetchAPI(mapURL, apiKey)).result));
+        el('discovery').open = true;
+        await refreshDiscovery();
+        await discover();
+    });
+    el('scan').onclick = () => run(() => discover());
+    el('restart-scan').onclick = () => run(() => discover(true));
+    el('stop-scan').onclick = () => { stopScan = true; };
+    el('refresh-scan').onclick = () => run(refreshDiscovery);
+    el('restore-scan').onclick = () => run(async () => renderDiscovery(await scanRequest({action: 'restore'})));
+    el('discovery').addEventListener('toggle', () => {
+        if (el('discovery').open && !pending) run(refreshDiscovery);
+    });
+
 	el('map-cancel').onclick = () => run(() => {
 		el('map').hidden = true;
 		return close();

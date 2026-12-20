@@ -69,6 +69,8 @@ def smoke(browser, width):
                        source='https://prhcomics.com/book/?isbn=9780306406157')
         cross_product = dict(product, title='Superman: Crossroads', isbn='9781779523235',
                              source='https://prhcomics.com/book/?isbn=9781779523235')
+        discovered = dict(product, title='Superman: New Crossover', isbn='9781779525048',
+                          contents=['Superman (2023) #2 and Action Comics (2023) #1-2'])
         art = BytesIO()
         im = Image.new('RGB', (600, 900), 'white')
         im.paste('navy', (0, 0, 300, 900))
@@ -76,12 +78,16 @@ def smoke(browser, width):
         image, w, h = covers.inspect_image(art.getvalue())
 
         requested_searches = []
+        manual_searches = []
 
         def handle(route):
             req = route.request
             url = urlsplit(req.url)
             if url.hostname != 'fixture.test' or (url.path.endswith('/cover') and '/tpbs/' not in url.path):
                 return route.abort()
+            if url.path == '/api/issues/4/manualsearch':
+                manual_searches.append(url.path)
+                return route.fulfill(json={'result': []})
             if url.path == '/api/system/tasks' and req.method == 'POST':
                 requested_searches.append(json.loads(req.post_data))
                 return route.fulfill(json={'result': len(requested_searches)})
@@ -92,7 +98,8 @@ def smoke(browser, width):
             if url.path in ('/api/system/status', '/api/system/tasks'):
                 return route.fulfill(json={'result': []})
             with patch('backend.features.tpb.catalog.lookup', side_effect=lambda isbn, **kwargs:
-                       ([cross_product if isbn == cross_product['isbn'] else product], [])), \
+                       ([discovered if isbn == discovered['isbn'] else cross_product if isbn == cross_product['isbn'] else product], [])), \
+                    patch('backend.features.tpb.discovery._hints', return_value=[discovered['isbn']]), \
                     patch('backend.features.tpb.covers.discover_isbns', return_value=([cross_product['isbn']], [])), \
                     patch('backend.features.tpb.covers.find', side_effect=lambda isbn, *args:
                           (image, w, h, (cross_product if isbn == cross_product['isbn'] else product)['source'])):
@@ -238,6 +245,11 @@ def smoke(browser, width):
         crossover.wait_for()
         assert crossover.locator('.tpb-cover-slot').is_visible()
         assert crossover.locator('.tpb-cover-slot').bounding_box()['width'] >= 88
+        crossover.get_by_role('button', name='Show issues in Uncollected crossover').click()
+        crossover.get_by_role('button', name='Manual search Action Comics (2023) #2').click()
+        page.get_by_text('No matching results.', exact=True).wait_for()
+        assert manual_searches == ['/api/issues/4/manualsearch']
+        page.keyboard.press('Escape')
         crossover.get_by_role('button', name='Search missing issues').click()
         page.get_by_text('1 issue search queued', exact=True).wait_for()
         assert requested_searches == [{'cmd': 'auto_search_issue', 'volume_id': 2, 'issue_id': 4}]
@@ -246,6 +258,20 @@ def smoke(browser, width):
         assert len(requested_searches) == 1
         assert page.eval_on_selector('#volume-issues', 'el => el.scrollWidth <= el.clientWidth')
         assert page.eval_on_selector('#tpb-panel', 'el => el.scrollWidth <= el.clientWidth')
+        # Discover a non-numbered crossover; actual local matches carry ownership.
+        page.locator('#tpb-shelf-menu summary').click()
+        page.get_by_role('button', name='Discover TPBs now').click()
+        page.get_by_text('Scan finished', exact=False).wait_for()
+        suggestion = page.locator('#tpb-scan-results article').filter(has_text='New Crossover')
+        assert suggestion.count() == 1
+        assert suggestion.locator('select').count() == 3
+        assert 'Owned' in suggestion.locator('select').nth(1).inner_text()
+        suggestion.get_by_role('button', name='Add to draft').click()
+        page.get_by_text('Added to draft · Superman: New Crossover', exact=True).wait_for()
+        assert 'New Crossover' in page.locator('#tpb-map-order').inner_text()
+        assert page.eval_on_selector('#tpb-panel', 'el => el.scrollWidth <= el.clientWidth')
+        page.click('#tpb-map-cancel')
+        assert page.locator('#tpb-books > article').count() == 3
         # Dark mode remains themed without changing cover colors.
         page.evaluate("document.documentElement.classList.add('dark-mode')")
         assert page.eval_on_selector('#tpb-panel', 'el => el.scrollWidth <= el.clientWidth')

@@ -328,10 +328,14 @@ def lookup(isbn, deadline=None):
 
 
 def propose(db, volume_id, isbn):
-    parent = _series(db, volume_id)
-    series, year = db.execute('SELECT title, year FROM volumes WHERE id=?', (volume_id,)).fetchone()
     isbn = code(isbn)
     products, notices = lookup(isbn)
+    return propose_products(db, volume_id, products, notices, isbn)
+
+
+def propose_products(db, volume_id, products, notices=(), isbn=None):
+    parent = _series(db, volume_id)
+    series, year = db.execute('SELECT title, year FROM volumes WHERE id=?', (volume_id,)).fetchone()
     candidates = []
     for product in products:
         title = product['title']
