@@ -17,3 +17,14 @@ Base c191dda avant modifications, 14 tests réussis. Fixtures TPB à créer dans
 Étape 3, 13 tests TPB et 27 au total. Scénarios sur trois racines temporaires, dont Superman et deux lancements d'Action Comics. Test de la route Flask avec les décorateurs natifs, clé et curseur de test substitués. Les archives synthétiques servent au contrôle de présence uniquement. Cas vérifiés, absence de modification des fichiers et lignes natives, désactivation de la surveillance, file active, fichiers vides/partagés/hors racine, lien symbolique, doublon, réimportation, révision et authentification.
 
 Parcours navigateur hors ligne, testé dans Chromium à 390 et 1280 px. Installer Playwright dans un environnement de test avec Chromium système ou `python -m playwright install chromium`. Exécuter `PYTHONPATH=. python tests/browser/tpb_smoke.py` à la racine. Les requêtes passent par le client Flask local et une base temporaire. Socket.IO, couvertures et notifications sont simulés ou bloqués. Création, aperçu, réorganisation, sauvegarde, largeur du panneau et retour aux issues sont vérifiés.
+
+Livraison vérifiée localement avec actionlint 1.7.9, docker compose config -q sur l'extrait de DEPLOYMENT.md et les commandes suivantes.
+
+```sh
+bash .github/scripts/test-tpb-publish.sh
+docker build --build-arg KAPOWARR_COMMIT=smoke-test -t kapowarr-tpb:local-test .
+docker run --rm -i --network none kapowarr-tpb:local-test python - smoke-test < .github/scripts/tpb-image.py
+docker run --rm --network none -v "$PWD/tests:/app/tests:ro" kapowarr-tpb:local-test python -m unittest discover -s tests -p '*.py'
+```
+
+Le constructeur de développement utilise un proxy TLS. Ajouter dans cet environnement l'option de build `--secret id=build_ca,src=/etc/ssl/certs/ca-certificates.crt` pour monter les autorités publiques pendant pip wheel. Résultat du test dans l'image Python 3.13, V1.3.2 smoke-test et 27 tests réussis. Les simulations hors ligne couvrent publication initiale, ancien commit, réexécution et refus d'accès. Elles ne confirment pas les permissions GitHub.

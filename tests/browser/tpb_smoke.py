@@ -96,7 +96,7 @@ def smoke(browser, width):
 
 if __name__ == '__main__':
     with sync_playwright() as playwright:
-        chromium = playwright.chromium.launch(executable_path=which('chromium'))
+        chromium = playwright.chromium.launch(executable_path=which('google-chrome') or which('chromium'))
         for viewport in (390, 1280):
             smoke(chromium, viewport)
         chromium.close()

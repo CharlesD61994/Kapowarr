@@ -10,4 +10,4 @@
 8. Découverte bornée, preuves et décisions persistantes.
 9. Modes, publication, Komga, migration et enfin remplacement facultatif sécurisé.
 
-Chantier indépendant de livraison, automatisation GHCR et documentation Coolify.
+Livraison, workflow GHCR et guide Coolify ajoutés. Build et tests locaux validés. Vérifier le run du dernier push avant utilisation.

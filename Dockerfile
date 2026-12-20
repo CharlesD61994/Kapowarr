@@ -1,10 +1,10 @@
 ARG DISTRO=bookworm
 ARG PYTHON=3.13
 
-FROM python:${PYTHON}-slim-${DISTRO} AS python
+FROM rust:slim-${DISTRO} AS rust
 
 # --- Build Stage ---
-FROM rust:slim-${DISTRO} AS builder
+FROM python:${PYTHON}-slim-${DISTRO} AS builder
 WORKDIR /wheels
 
 # Install Build Dependencies
@@ -14,15 +14,12 @@ RUN --mount=target=/var/lib/apt/lists,type=cache,sharing=private \
     apt-get install -y --no-install-recommends \
         build-essential libssl-dev libffi-dev pkg-config
 
-# Copy Python From Python Stage
-COPY --from=python /usr/local /usr/local
-COPY --from=python /usr/lib /usr/lib
-COPY --from=python /lib /lib
-COPY --from=python /etc /etc
-
-# Compile Wheels
+# Use the Rust toolchain only while building source distributions.
 COPY requirements.txt .
-RUN pip3 wheel --wheel-dir=/wheels -r requirements.txt
+RUN --mount=from=rust,source=/usr/local,target=/opt/rust \
+    --mount=type=secret,id=build_ca,target=/etc/ssl/certs/ca-certificates.crt \
+    RUSTUP_HOME=/opt/rust/rustup PATH="/opt/rust/cargo/bin:$PATH" \
+    pip3 wheel --wheel-dir=/wheels -r requirements.txt
 
 # --- Runtime Stage ---
 FROM python:${PYTHON}-slim-${DISTRO} AS runtime
@@ -46,6 +43,10 @@ RUN groupadd -g 1000 kapowarr && \
     mkdir -p /app/db /app/logs /app/temp_downloads
 
 COPY --chmod=755 . .
+
+ARG KAPOWARR_COMMIT=local
+ENV KAPOWARR_COMMIT=${KAPOWARR_COMMIT}
+LABEL org.opencontainers.image.revision="${KAPOWARR_COMMIT}"
 
 ENV PUID=0 \
     PGID=0 \

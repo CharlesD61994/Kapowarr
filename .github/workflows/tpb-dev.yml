@@ -1,0 +1,88 @@
+name: Kapowarr TPB dev
+
+on:
+  push:
+    branches: [feature/tpb-integration]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: kapowarr-tpb-dev
+  cancel-in-progress: false
+
+env:
+  IMAGE: ghcr.io/charlesd61994/kapowarr-tpb
+
+jobs:
+  test:
+    if: github.repository == 'CharlesD61994/Kapowarr' && !github.event.deleted
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+          cache: pip
+      - name: Native and TPB tests
+        run: |
+          python -m pip install -r requirements.txt
+          mkdir -p db
+          python -m unittest discover -s tests -p '*.py'
+          bash .github/scripts/test-tpb-publish.sh
+      - name: Check manual creation on mobile and desktop
+        run: |
+          python -m pip install playwright==1.55.0
+          PYTHONPATH=. python tests/browser/tpb_smoke.py
+
+  image:
+    needs: test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Build locally before publishing
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: linux/amd64
+          load: true
+          tags: kapowarr-tpb:candidate
+          build-args: KAPOWARR_COMMIT=${{ github.sha }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.licenses=GPL-3.0-only
+          cache-from: type=gha,scope=kapowarr-tpb
+          cache-to: type=gha,scope=kapowarr-tpb,mode=max
+      - name: Verify packaged API, database and revision without network
+        run: |
+          docker run --rm -i --network none kapowarr-tpb:candidate python - "$GITHUB_SHA" < .github/scripts/tpb-image.py
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Publish SHA and promote only the current branch tip
+        id: publish
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: bash .github/scripts/tpb-publish.sh
+      - name: Redeploy the Coolify test service (opt-in)
+        if: steps.publish.outputs.promoted == 'true' && vars.TPB_COOLIFY_ENABLED == 'true'
+        env:
+          WEBHOOK: ${{ secrets.TPB_COOLIFY_WEBHOOK }}
+          TOKEN: ${{ secrets.TPB_COOLIFY_TOKEN }}
+        run: |
+          : "${WEBHOOK:?Missing TPB_COOLIFY_WEBHOOK}" "${TOKEN:?Missing TPB_COOLIFY_TOKEN}"
+          status=$(curl --fail --silent --show-error --proto '=https' --max-time 30 \
+            --header "Authorization: Bearer $TOKEN" --output /dev/null --write-out '%{http_code}' "$WEBHOOK")
+          [[ "$status" == 2?? ]]

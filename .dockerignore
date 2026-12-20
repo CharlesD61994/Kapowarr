@@ -148,7 +148,8 @@ docker-compose.yml
 
 # Various files
 *.md
-LICENSE
+logs/
+.env.*
 
 # Tests
 tests/

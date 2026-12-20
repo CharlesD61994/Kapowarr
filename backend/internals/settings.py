@@ -11,7 +11,7 @@ except ImportError:
     getgrnam = None
 
 from logging import INFO
-from os import urandom
+from os import getenv, urandom
 from os.path import abspath, isdir, join, sep
 from secrets import token_bytes
 from typing import Any, Dict, Mapping
@@ -56,6 +56,7 @@ def get_about_data() -> Dict[str, Any]:
     """
     return {
         "version": get_version_from_pyproject(folder_path("pyproject.toml")),
+        "commit": getenv("KAPOWARR_COMMIT", "local"),
         "python_version": get_python_version(),
         "database_version": DatabaseMigrationHandler.latest_db_version(),
         "database_location": DBConnection.default_file,

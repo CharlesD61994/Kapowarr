@@ -17,3 +17,9 @@ backend/features/tpb/library.py et service.py alimentent frontend/tpb.py enregis
 ## Parcours de création
 
 frontend/templates/tpb.html, frontend/static/{css/tpb.css,js/tpb.js} et les deux points d'entrée view_volume permettent Issues → TPBs → Add TPB → sélection de plusieurs séries → Preview → Save TPB. Test tests/browser/tpb_smoke.py réussi à 390 et 1280 px dans Chromium. Suite, automatiser la livraison, puis reprendre les Boundaries.
+
+## Livraison
+
+Voir DEPLOYMENT.md. .github/workflows/tpb-dev.yml, .github/scripts/, Dockerfile, .dockerignore et l'écran Status couvrent le build et la promotion GHCR. 27 tests passés dans l'image locale et validation du Compose. Confirmer le run du dernier SHA dans GitHub Actions avant d'utiliser dev. Le webhook est désactivé par défaut. Aucun déploiement Coolify effectué.
+
+Prochaine étape fonctionnelle, Boundaries et JSON Pullbox. Préserver book_id et les champs bibliographiques de P, rejeter les anciennes références locales sans preuve, prévisualiser les conflits de séries et tester l'aller-retour avant toute opération sur les archives.

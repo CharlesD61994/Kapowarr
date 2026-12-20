@@ -1,5 +1,6 @@
 const StatEls = {
 	version: document.querySelector('#version'),
+	commit: document.querySelector('#commit'),
 	python_version: document.querySelector('#python-version'),
 	database_version: document.querySelector('#database-version'),
 	database_location: document.querySelector('#database-location'),
@@ -18,6 +19,7 @@ const about_table = `
 | Key| Value |
 |--------|--------|
 | Kapowarr version | {k_version} |
+| Kapowarr commit | {commit} |
 | Python version | {p_version} |
 | Database version | {d_version} |
 | Database location | {d_loc} |
@@ -61,6 +63,7 @@ function loadAbout(apiKey) {
 	fetchAPI('/system/about', apiKey)
 	.then(json => {
 		StatEls.version.innerText = json.result.version;
+		StatEls.commit.innerText = json.result.commit;
 		StatEls.python_version.innerText = json.result.python_version;
 		StatEls.database_version.innerText = json.result.database_version;
 		StatEls.database_location.innerText = json.result.database_location;
@@ -71,6 +74,7 @@ function loadAbout(apiKey) {
 		StatEls.buttons.copy.onclick = e => {
 			copy(about_table
 				.replace('{k_version}', json.result.version)
+				.replace('{commit}', json.result.commit)
 				.replace('{p_version}', json.result.python_version)
 				.replace('{d_version}', json.result.database_version)
 				.replace('{d_loc}', json.result.database_location)
