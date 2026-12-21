@@ -153,6 +153,9 @@ def smoke(browser, width):
         # gray toolbar. The three primary actions and More fit on mobile.
         header = page.locator('header')
         assert 'viewport-fit=cover' in page.locator('meta[name="viewport"]').get_attribute('content')
+        assert page.locator('html').evaluate("el => el.classList.contains('volume-page')"), page.locator('html').get_attribute('class')
+        if width <= 720:
+            assert header.evaluate("el => getComputedStyle(el).position") == 'fixed', header.evaluate("el => getComputedStyle(el).position")
         assert page.locator('main > .tool-bar-container').count() == 0
         assert header.evaluate('el => el.scrollWidth <= el.clientWidth')
         for button_id, label in [
@@ -482,7 +485,11 @@ def smoke(browser, width):
             page.set_viewport_size({'width': width, 'height': 700})
             page.evaluate('window.scrollTo(0, document.scrollingElement.scrollHeight)')
             assert page.evaluate('window.scrollY') > 0
-            assert abs(page.eval_on_selector('header', 'el => el.getBoundingClientRect().top')) < 2
+            assert abs(page.eval_on_selector('header', 'el => el.getBoundingClientRect().top')) < 2, header.evaluate("""el => ({
+                position: getComputedStyle(el).position, rect: el.getBoundingClientRect().toJSON(),
+                classes: document.documentElement.className, scrollY: window.scrollY,
+                viewport: innerHeight, body: document.body.getBoundingClientRect().toJSON()
+            })""")
             assert page.locator('main > .tool-bar-container').count() == 0
             assert header.locator('#refresh-button').is_visible()
             more.click()

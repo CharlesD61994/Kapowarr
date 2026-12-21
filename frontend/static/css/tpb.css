@@ -426,7 +426,7 @@
            Fixed positioning avoids sticky failures when Safari changes its chrome. */
         padding-top: var(--header-height);
     }
-    :root.volume-page body > header {
+    body:has(#volume-content) > header {
         position: fixed;
         inset: 0 0 auto;
         z-index: 10;
