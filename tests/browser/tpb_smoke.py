@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 from flask import Flask
 from PIL import Image
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import expect, sync_playwright
 
 from backend.features.tpb import covers
 from backend.internals.db import close_db, get_db, set_db_location, setup_db
@@ -292,9 +292,11 @@ def smoke(browser, width):
         assert 'Owned' in extra.locator('ol li').nth(1).inner_text()
         extra.get_by_role('button', name='Manual search Action Comics (2023) #2').click()
         page.get_by_text('No matching results.', exact=True).wait_for()
+        assert manual_searches[-1] == '/api/issues/4/manualsearch'
         page.keyboard.press('Escape')
         extra.get_by_role('button', name='Review extra issues').click()
-        assert page.locator('#tpb-order li').count() == 3
+        expect(page.locator('#tpb-form')).to_be_visible()
+        expect(page.locator('#tpb-order li')).to_have_count(3)
         page.get_by_role('button', name='Up Action Comics (2023) #1').click()
         page.click('#tpb-submit')
         page.get_by_text('Save TPB', exact=True).click()
