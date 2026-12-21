@@ -83,6 +83,29 @@ class CatalogTests(unittest.TestCase):
         with patch.object(catalog, 'lookup', return_value=([hardcover], [])):
             self.assertFalse(catalog.propose(self.db, 1, ISBN)['candidates'][0]['usable'])
 
+    def test_exact_hardcover_and_paperback_preserve_future_range_and_named_annual(self):
+        self.db.execute("UPDATE volumes SET title='Batman',year=2025 WHERE id=1")
+        self.db.execute("UPDATE volumes SET title='Batman',year=2016 WHERE id=4")
+        self.db.execute("UPDATE issues SET issue_number='15' WHERE comicvine_id=501")
+        self.db.execute("UPDATE issues SET issue_number='17' WHERE comicvine_id=504")
+        self.db.execute("INSERT INTO issues VALUES(516,1,'16','2026-12-02')")
+        self.db.execute("INSERT INTO volumes VALUES(5,105,'Batman 2026 Annual',2026,NULL)")
+        self.db.execute("INSERT INTO issues VALUES(601,5,'1','2026-12-30')")
+        for isbn, edition, annual in [('9781799516019','Hardcover','Batman 2026 Annual'),
+                                     ('9781799516002','Paperback','Batman 2026 Annual #1')]:
+            html = (f'<h1>Batman Vol. 3: Example</h1><p>{edition} DC Comics On sale Jun 29, 2027 | 224 Pages | {isbn}</p>'
+                    f'<p>Collects Batman #15-19 and {annual}.</p>').encode()
+            product = catalog.parse_product(html, isbn, URL)
+            candidate, = catalog.propose_products(self.db,1,[product],isbn=isbn)['candidates']
+            self.assertTrue(candidate['contents_usable'])
+            refs = candidate['refs']
+            self.assertEqual(len(refs),6)
+            self.assertEqual([[m['comicvine_id'] for m in r['matches']] for r in refs],
+                             [[501],[516],[],[],[],[601]])
+            self.assertEqual([r['year'] for r in refs],[2025]*5+[2026])
+            self.assertEqual(refs[-1]['series_name'],'Batman Annual')
+            self.assertTrue(all(r['pending'] for r in refs[2:5]))
+
     def test_missing_issue_stays_missing_and_future_excluded(self):
         self.db.execute("UPDATE issues SET date='2025-01-01' WHERE comicvine_id=502")
         product = catalog.parse_product(HTML, ISBN, URL)

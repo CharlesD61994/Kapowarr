@@ -346,11 +346,13 @@ function setupTPBs(parent, apiKey, initialShelf) {
         const showMembers = !assembled || hasExtras;
         const total = members.length;
         const owned = members.filter(item => item.owned).length;
-        const otherSeries = hasExtras || members.some(item => item.volume_id !== parent.id);
+        const otherSeries = members.some(item => item.extraLabel ?
+            item.series_name?.toLowerCase() !== parent.title?.toLowerCase() || Number(item.year) !== Number(parent.year) :
+            item.volume_id !== parent.id);
 		const state = hasExtras ? (assembled ? 'Assembled · extra issues need review' : 'Confirm extra issues and reading order') : assembled ? (build.published === false ? 'Assembled · not in library' : 'Assembled') : restored ? 'Disassembled' : build && !build.verified ?
 			(build.problem || 'Archive missing or changed') : book.confidence === 'estimated' ? 'Review boundaries' : owned === total ? 'Ready to assemble' :
 			(total - owned) + ' issues missing';
-		const numbers = book.issues.map(item => String(item.number ?? ''));
+		const numbers = members.map(item => String(item.number ?? ''));
 		const consecutive = numbers.length && numbers.every((n, i) =>
 			/^\d+$/.test(n) && Number(n) === Number(numbers[0]) + i);
 		const extent = otherSeries ? 'Multi-series' : consecutive ?
@@ -415,7 +417,7 @@ function setupTPBs(parent, apiKey, initialShelf) {
 			for (const item of members) {
 				const line = node('li', '');
 				const description = node('div', '');
-				const source = item.extraLabel ? (item.tpbWatched ? 'Monitoring · waiting for ComicVine' : 'Confirm the series year to monitor') : item.file_ids.length ? 'Owned' : item.verified_tpb_ids.length ? 'Owned in verified TPB' :
+				const source = item.extraLabel ? (item.tpbWatched ? 'Required · monitored · waiting for ComicVine' : 'Confirm the series year to monitor') : item.file_ids.length ? 'Owned' : item.verified_tpb_ids.length ? 'Owned in verified TPB' :
 					item.shared_file_ids.length ? 'Owned · shared file' : item.upcoming ? 'Upcoming' : !item.issue_id ? 'Outside library' :
 					item.acquisition === 'queued' ? 'In queue' : isSearching(item) ? 'Searching…' :
 					item.tpbWatched ? 'Missing · monitored by TPB' : !item.monitored || !item.series_monitored ? 'Missing · Unmonitored' : 'Missing';
@@ -1109,10 +1111,11 @@ function setupTPBs(parent, apiKey, initialShelf) {
         const extraPanel = el('extra-review');
         extraPanel.replaceChildren();
         pendingIssuesInput = node('textarea', '');
-        pendingIssuesInput.rows = 2;
-        pendingIssuesInput.placeholder = 'Batman (2025) #12';
+        pendingIssuesInput.rows = 3;
+        pendingIssuesInput.placeholder = 'Series (year) #number';
         pendingIssuesInput.setAttribute('aria-label', 'Additional upcoming issues, one per line');
-        const pendingField = node('label', 'Upcoming issues (optional, one per line: Series (year) #number)');
+        const pendingField = node('label', 'Upcoming / unresolved issues (one per line: Series (year) #number)');
+        pendingField.className = 'tpb-pending-field';
         pendingField.append(pendingIssuesInput);
         extraPanel.append(pendingField);
         if (book?.missing_extras) {
@@ -1268,26 +1271,29 @@ function setupTPBs(parent, apiKey, initialShelf) {
 					node('p', [candidate.isbn, candidate.edition, candidate.publisher, candidate.published].filter(Boolean).join(' · ')),
 					node('p', candidate.statement || 'No explicit collected issues found. Use the manual editor.'),
 					node('small', candidate.source));
-				if (!candidate.usable) {
+				if (!candidate.usable && !candidate.contents_usable) {
                     box.append(node('p', 'Exact contents or paperback format are not confirmed. Select issues manually.'));
                     box.append(button('Use title and ISBN', () => {
                         el('title').value = candidate.title;
                         el('isbn').value = candidate.isbn;
                         el('volume').value = candidate.volume || '';
                         addMetadata = null;
-                        selected = [];
                         renderOrder();
                         el('title').scrollIntoView({block: 'center'});
                     }));
 					output.append(box);
 					continue;
 				}
+                if (candidate.edition === 'hardcover')
+                    box.append(node('p', 'This ISBN is a hardcover edition. You can use its explicit contents; its edition will remain hardcover.'));
 				box.append(node('p', 'Confirm the series run for every issue. The catalog order may differ from the printed book.'));
 				const selectors = candidate.refs.map(ref => {
 					const labelNode = node('label', ref.series_name + ' #' + ref.number + (ref.year ? ' (' + ref.year + ')' : ''));
 					const select = node('select', '');
 					select.add(new Option('Keep pending / not released', ''));
-					for (const item of ref.matches) select.add(new Option(label(item) + (item.owned === true ? ' · Owned' : item.owned === false ? ' · Missing' : ''), item.comicvine_id));
+					for (const item of ref.matches) select.add(new Option(label(item) +
+                        (item.owned ? ' · Owned' : item.upcoming ? ' · Upcoming' : item.owned === false ? ' · Missing' : '') +
+                        (item.release_date ? ' · ' + item.release_date : ''), item.comicvine_id));
                     if (ref.current_run_year && ref.year !== ref.current_run_year) {
                         select.add(new Option('Keep pending in this series (' + ref.current_run_year + ')', 'parent-pending'));
                         select.value = 'parent-pending';
@@ -1321,12 +1327,12 @@ function setupTPBs(parent, apiKey, initialShelf) {
                         el('isbn').value = candidate.isbn;
                         addMetadata = {isbn: candidate.isbn, confidence: 'manual', edition: candidate.edition,
                             evidence: candidate.source + '\nCatalog lists: ' + candidate.statement};
-                        if (extras.length) addMetadata.missing_extras = extras;
+                        pendingIssuesInput.value = extras.join('\n');
                         if (candidate.publisher) addMetadata.publisher = candidate.publisher;
                         if (/^\d{4}-\d{2}-\d{2}$/.test(candidate.published)) addMetadata.published = candidate.published;
                         renderOrder();
                         output.replaceChildren(node('p', extras.length ?
-                            extras.length + ' unresolved issues will remain required. Save the draft, then review them on the card.' :
+                            extras.length + ' unresolved issues are included below and will remain required. They will be matched when available.' :
                             'Issues filled in. Review the reading order, then Preview and Save TPB.'));
                         el('title').scrollIntoView({block: 'center'});
                         return;
@@ -1347,7 +1353,7 @@ function setupTPBs(parent, apiKey, initialShelf) {
                             const year = selectors[i].value === 'parent-pending' ? r.current_run_year : r.year;
                             return [r.series_name + (year ? ' (' + year + ')' : '') + ' #' + r.number];
                         });
-                        if (remaining.length) addMetadata.missing_extras = remaining;
+                        pendingIssuesInput.value = remaining.join('\n');
                         renderOrder();
                         message.textContent = 'Only confirmed issues were filled. Unresolved issues remain required after saving.';
                         el('title').scrollIntoView({block: 'center'});
@@ -1414,7 +1420,11 @@ function setupTPBs(parent, apiKey, initialShelf) {
 					title: el('title').value, volume: Number(el('volume').value) || null,
 					isbn: el('isbn').value, issues: selected.map(i => ({comicvine_id: i.comicvine_id}))
 				};
-				const response = await sendAPI('POST', base + '/preview', apiKey, {}, data);
+                // Preview the complete draft, including pending references.
+                const keptPending = editing ? (editing.extra_requirements || [])
+                    .filter((r,i) => !extraChoices[i]).map(r => r.label) : [];
+				const response = await sendAPI('POST', base + '/preview', apiKey, {},
+                    {...data, pending_issues: [...new Set([...keptPending, ...upcoming])]});
 				const {result} = await response.json();
 				el('review').replaceChildren(card(result, true));
                 if (!editing) {
@@ -1425,7 +1435,7 @@ function setupTPBs(parent, apiKey, initialShelf) {
                         throw Error('This volume number is already on the shelf.');
                     const book = {...data, isbn: result.isbn};
                     if (addMetadata?.isbn === result.isbn) Object.assign(book, addMetadata);
-                    if (upcoming.length) book.missing_extras = [book.missing_extras, ...upcoming].filter(Boolean).join('; ');
+                    if (upcoming.length) book.missing_extras = [...new Set(upcoming)];
                     const parentNumbers = new Map(parent.issues.map(i => [i.comicvine_id, Number(i.issue_number)]));
                     const first = b => Math.min(Infinity, ...b.issues.map(i => parentNumbers.get(i.comicvine_id))
                         .filter(n => Number.isFinite(n)));

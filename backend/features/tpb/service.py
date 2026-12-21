@@ -64,6 +64,8 @@ def shelf(db: Cursor, volume_id: int, book_id: Optional[int] = None) -> List[dic
 def manual_book(db: Cursor, volume_id: int, data: dict, *, preview: bool,
                 book_id: Optional[int] = None) -> dict:
     fields = {'title', 'volume', 'isbn', 'issues'}
+    if preview:
+        fields.add('pending_issues')
     if book_id is not None:
         fields.update(('revision', 'extra_choices', 'pending_issues'))
     if not isinstance(data, dict) or data.keys() - fields:
@@ -80,6 +82,15 @@ def manual_book(db: Cursor, volume_id: int, data: dict, *, preview: bool,
     if any(i.get('kind') in ('tpb', 'hard-cover', 'omnibus') for i in items.values()):
         raise ValueError('Collection requires a verified issue index')
     result = _describe(asdict(book), items)
+    if preview and data.get('pending_issues'):
+        labels = data['pending_issues']
+        if (not isinstance(labels, list) or len(labels) > 500 or
+                any(not isinstance(label, str) or not label.strip() or len(label) > 255 or ';' in label
+                    for label in labels) or len('; '.join(labels)) > 4000):
+            raise ValueError('Invalid pending issues')
+        labels = '; '.join(dict.fromkeys(labels))
+        result['missing_extras'] = labels
+        result['extra_requirements'] = extra_requirements(db, dict(series_cv=book.series_cv, missing_extras=labels))
     if not preview:
         revision = data.get('revision')
         db.execute('SAVEPOINT tpb_manual')

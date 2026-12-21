@@ -91,6 +91,7 @@ def _definitions(db, volume_id, series_cv, data):
         data = data['books']
     if not isinstance(data, list) or len(data) > 500:
         raise ValueError('Expected up to 500 books')
+    series_name, series_year = db.execute('SELECT title, year FROM volumes WHERE id=?', (volume_id,)).fetchone()
     numbers = {}
     for row in db.execute("""
         SELECT i.comicvine_id, i.issue_number, v.title, v.special_version
@@ -100,6 +101,7 @@ def _definitions(db, volume_id, series_cv, data):
         if issue_kind(title, number, special) == 'issue':
             numbers[number] = cv if number not in numbers else None
 
+    latest = max((int(n) for n in numbers if re.fullmatch(r'\d{1,6}', n)), default=-1)
     seen_ids, volumes = set(), set()
     count = 0
     for raw in data:
@@ -108,6 +110,7 @@ def _definitions(db, volume_id, series_cv, data):
         refs, bounds = raw.get('issues', []), raw.get('issue_range')
         if not isinstance(refs, list) or bool(refs) == (bounds is not None):
             raise ValueError('Specify ordered issues or one inclusive issue_range')
+        pending = []
         if bounds is not None:
             if (not isinstance(bounds, list) or len(bounds) != 2 or
                     any(type(n) is not int for n in bounds) or
@@ -115,12 +118,28 @@ def _definitions(db, volume_id, series_cv, data):
                 raise ValueError('Invalid range (maximum 500 issues)')
             ids = []
             for n in range(bounds[0], bounds[1] + 1):
-                if not numbers.get(str(n)):
+                number = str(n)
+                if number in numbers and numbers[number] is not None:
+                    ids.append(numbers[number])
+                elif number not in numbers and n > latest and series_year and ids:
+                    # A future tail belongs to the selected native run, not
+                    # another volume with the same title or issue number.
+                    pending.append(f'{series_name} ({series_year}) #{number}')
+                else:
                     raise ValueError(f'Unknown or ambiguous #{n}. Specify exact ComicVine IDs')
-                ids.append(numbers[str(n)])
+            if pending:
+                raw = dict(raw)
+                extras = raw.get('missing_extras', '')
+                if extras is None:
+                    extras = ''
+                if isinstance(extras, str):
+                    extras = [x.strip() for x in extras.split(';') if x.strip()]
+                if not isinstance(extras, list) or any(not isinstance(x, str) for x in extras):
+                    raise ValueError('Invalid missing_extras')
+                raw['missing_extras'] = list(dict.fromkeys(pending + extras))
         else:
             ids = [_reference(db, r) for r in refs]
-        count += len(ids)
+        count += len(ids) + len(pending)
         if count > 5000:
             raise ValueError('Maximum 5,000 issue references per map')
         book = Definition(series_cv, raw.get('title'), tuple(ids),
@@ -211,7 +230,7 @@ def boundaries(db: Cursor, volume_id: int, data, token=None) -> dict:
             change = 'Add' if previous is None else 'Keep' if previous[1] == row else 'Update'
             preview.append(dict(_describe(asdict(book), items), change=change,
                                 notice=preserved.get(_key(row), ''),
-                                extra_requirements=extra_requirements(db, info), **info))
+                                extra_requirements=extra_requirements(db, dict(info, series_cv=series_cv)), **info))
         return dict(token=snapshot, books=preview, removed=[b['title'] for b in removed])
     if token != snapshot:
         raise Conflict('Series or draft changed. Preview again')

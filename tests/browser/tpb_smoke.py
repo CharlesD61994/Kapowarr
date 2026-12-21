@@ -71,6 +71,9 @@ def smoke(browser, width):
                              source='https://prhcomics.com/book/?isbn=9781779523235')
         discovered = dict(product, title='Superman: New Crossover', isbn='9781779525048',
                           contents=['Superman (2023) #2 and Action Comics (2023) #1-2'])
+        future_product = dict(product, title='Superman Vol. 3: Future Event', isbn='9781799516019',
+                              edition='hardcover', published='2027-06-29',
+                              contents=['Superman #1-5 and Superman 2027 Annual'])
         art = BytesIO()
         im = Image.new('RGB', (600, 900), 'white')
         im.paste('navy', (0, 0, 300, 900))
@@ -112,7 +115,7 @@ def smoke(browser, width):
             if url.path in ('/api/system/status', '/api/system/tasks'):
                 return route.fulfill(json={'result': []})
             with patch('backend.features.tpb.catalog.lookup', side_effect=lambda isbn, **kwargs:
-                       ([discovered if isbn == discovered['isbn'] else cross_product if isbn == cross_product['isbn'] else product], [])), \
+                       ([future_product if isbn == future_product['isbn'] else discovered if isbn == discovered['isbn'] else cross_product if isbn == cross_product['isbn'] else product], [])), \
                     patch('backend.features.tpb.covers.discover_isbns', return_value=([cross_product['isbn']], [])), \
                     patch('backend.features.tpb.covers.find', side_effect=lambda isbn, *args:
                           (image, w, h, (cross_product if isbn == cross_product['isbn'] else product)['source'])):
@@ -416,6 +419,24 @@ def smoke(browser, width):
         page.get_by_text('Save TPB', exact=True).click()
         extra.get_by_text('1 / 3 owned').wait_for()
         assert extra.get_by_role('button', name='Review extra issues').count() == 0
+        # An exact hardcover ISBN must retain every known and not-yet-cataloged issue.
+        page.click('#tpb-new')
+        page.fill('#tpb-lookup-code', future_product['isbn'])
+        page.get_by_role('button', name='Find by ISBN').click()
+        page.get_by_role('button', name='Use this TPB').click()
+        expect(page.locator('#tpb-order li')).to_have_count(2)
+        pending = page.get_by_role('textbox',name='Additional upcoming issues, one per line')
+        expect(pending).to_have_value('Superman (2023) #3\nSuperman (2023) #4\nSuperman (2023) #5\nSuperman Annual (2027) #1')
+        page.click('#tpb-submit')
+        expect(page.locator('#tpb-review').get_by_text('1 / 6 owned')).to_be_visible()
+        expect(page.locator('#tpb-review').get_by_text('Superman (2023) #3',exact=True)).to_be_visible()
+        expect(page.locator('#tpb-review').get_by_text('Ready to assemble',exact=True)).not_to_be_visible()
+        page.get_by_text('Save TPB',exact=True).click()
+        future = page.locator('#tpb-books > article').filter(has_text='Future Event')
+        expect(future.get_by_text('1 / 6 owned')).to_be_visible()
+        expect(future.get_by_role('button',name='Assemble',exact=True)).not_to_be_visible()
+        future.get_by_role('button',name='Show issues in Future Event').click()
+        expect(future.get_by_text('Superman Annual (2027) #1',exact=True)).to_be_visible()
         # Simulate the browser chrome changing the visible viewport height.
         if width <= 720:
             page.set_viewport_size({'width': width, 'height': 700})

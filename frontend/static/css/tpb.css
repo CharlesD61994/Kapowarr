@@ -529,3 +529,19 @@
 	}
 }
 
+
+#tpb-panel .tpb-pending-field { display: block; margin: .75rem 0; }
+#tpb-panel .tpb-pending-field textarea {
+	display: block;
+	width: 100%;
+	box-sizing: border-box;
+	min-height: 5rem;
+	margin-top: .4rem;
+	padding: .6rem .8rem;
+	font: inherit;
+	color: inherit;
+	background: var(--background-color);
+	border: 1px solid var(--border-color);
+	border-radius: 5px;
+	resize: vertical;
+}

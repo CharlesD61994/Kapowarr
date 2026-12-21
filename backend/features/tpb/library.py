@@ -193,6 +193,10 @@ def resolve(db: Cursor, ids: Iterable[int]) -> Dict[int, dict]:
 
 
 def series_key(name):
+    # Annuals may include the publication year in their actual CV title.
+    # The caller must still require the exact run year for automatic matching.
+    name = re.sub(r'\s+\d{4}\s+annual$', ' Annual', name, flags=re.I)
+    name = re.sub(r'\s+annual\s+\(?\d{4}\)?$', ' Annual', name, flags=re.I)
     return " ".join(re.findall(r"\w+", name.casefold()))
 
 
@@ -219,6 +223,13 @@ def extra_requirements(db, metadata):
             run = re.fullmatch(r'(.+?)\s*\((\d{4})\)', name)
             if run:
                 name, year = run[1], int(run[2])
+            if year is None:
+                annual = re.fullmatch(r'(.+?)\s+(\d{4})\s+annual', name, flags=re.I)
+                if not annual:
+                    annual = re.fullmatch(r'(.+?\s+annual)\s+(\d{4})', name, flags=re.I)
+                if annual:
+                    year = int(annual[2])
+                    name = annual[1] if annual[1].lower().endswith(' annual') else annual[1] + ' Annual'
             same_parent = bool(parent and series_key(name) == series_key(parent[0]) and
                                (year is None or year == parent[1]))
             if same_parent:

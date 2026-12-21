@@ -16,7 +16,7 @@ from urllib.parse import parse_qsl, urlencode, urlsplit
 from urllib.request import Request, build_opener, HTTPRedirectHandler, ProxyHandler
 
 from backend.features.tpb.books import isbn_checksum
-from backend.features.tpb.library import issue_kind
+from backend.features.tpb.library import issue_kind, series_key
 from backend.features.tpb.service import _series
 
 MIRRORS = ('prhcomics.com', 'www.penguinrandomhouseretail.com', 'prhinternationalsales.com')
@@ -170,6 +170,10 @@ def parse_contents(series, line):
     line = re.sub(r'(?<=\d)\s*,\s*and\s+', ', ', line, flags=re.I)
     for part in re.split(r'(?<=\d)\s*(?:;|,|\band\b|&)\s*', line, flags=re.I):
         if '#' not in part:
+            # An explicitly named, year-specific annual is a single annual
+            # rather than an unnamed section or a partial issue.
+            if re.fullmatch(r'.+?\s+\d{4}\s+annual', part, re.I):
+                part += ' #1'
             part = re.sub(r'(?<=\))\s+(?=\d{1,6}(?:\s*[–—-]\s*\d{1,6})?$)', ' #', part)
         if refs and re.fullmatch(r'\d+(?:\s*[-–—]\s*\d+)?', part):
             part = '#' + part
@@ -182,6 +186,11 @@ def parse_contents(series, line):
                 return []
             run = re.fullmatch(r'(.+?)\s*\((\d{4})\)', name)
             current, year = (run[1], int(run[2])) if run else (name, None)
+            annual = re.fullmatch(r'(.+?)\s+(\d{4})\s+annual', current, re.I)
+            if annual:
+                if year is not None and year != int(annual[2]):
+                    return []
+                current, year = annual[1] + ' Annual', int(annual[2])
         lo, hi = int(m[2]), int(m[3] or m[2])
         if not current or not 0 <= hi - lo < 100 or len(refs) + hi - lo + 1 > 500:
             return []
@@ -370,11 +379,19 @@ def propose_products(db, volume_id, products, notices=(), isbn=None):
                         ref['year'] = year
                         ref['parent_run'] = True
                 # Exact names and issue tokens; no active/monitored or owned filtering.
-                rows = db.execute('''SELECT i.comicvine_id, v.comicvine_id AS series_cv,
+                names = [ref['series_name']]
+                annual = re.fullmatch(r'(.+?)\s+annual', ref['series_name'], re.I)
+                if annual and ref['year']:
+                    base_name, annual_year = annual[1], ref['year']
+                    names.extend([f'{base_name} {annual_year} Annual',
+                                  f'{base_name} Annual {annual_year}',
+                                  f'{base_name} Annual ({annual_year})'])
+                placeholders = ','.join('?' for _ in names)
+                rows = db.execute(f'''SELECT i.comicvine_id, v.comicvine_id AS series_cv,
                     v.title, v.year, i.issue_number, i.date, v.special_version
                     FROM volumes v JOIN issues i ON v.id=i.volume_id
-                    WHERE v.title=? COLLATE NOCASE AND i.issue_number=? COLLATE NOCASE
-                    LIMIT 101''', (ref['series_name'], ref['number'])).fetchall()
+                    WHERE v.title COLLATE NOCASE IN ({placeholders}) AND i.issue_number=? COLLATE NOCASE
+                    LIMIT 101''', (*names, ref['number'])).fetchall()
                 for row in rows:
                     cv, series_cv, name, run, number, day, special = row
                     if ref.get('parent_run') and series_cv != parent:
@@ -393,7 +410,8 @@ def propose_products(db, volume_id, products, notices=(), isbn=None):
                 ref['matches'] = options if len(rows) <= 100 else []
                 ref['pending'] = not ref['matches']
             candidates.append(dict(product, title=title, volume=volume, statement=statement,
-                                   refs=refs, usable=product['edition'] == 'paperback' and bool(refs)))
+                                   refs=refs, usable=product['edition'] == 'paperback' and bool(refs),
+                                   contents_usable=product['edition'] in ('paperback','hardcover') and bool(refs)))
     parent_numbers = {str(cv): int(n) for cv, n in db.execute(
         'SELECT comicvine_id,issue_number FROM issues WHERE volume_id=? LIMIT 5001', (volume_id,))
         if re.fullmatch(r'\d{1,6}', n)}

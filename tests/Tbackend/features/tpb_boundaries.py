@@ -49,7 +49,7 @@ class BoundariesTests(LibraryFixture):
         self.apply(self.map)
         before = self.request()
         for invalid in (dict(issues=[dict(issue_id=1, series_id=1, number='1')]),
-                        dict(issue_range=[1, 2]), dict(issue_range=[3, 1]),
+                        dict(issue_range=[2, 3]), dict(issue_range=[3, 1]),
                         dict(issue_range=[0, 500]), dict(issue_range=[True, 2]),
                         dict(issues=[dict(comicvine_id=501)], issue_range=[1, 1]),
                         dict(issues=[dict(comicvine_id=501)] * 2),
@@ -59,6 +59,36 @@ class BoundariesTests(LibraryFixture):
             self.request('POST', self.path, self.map['books'] + [
                 dict(invalid, title='Rejected')], 400)
         self.assertEqual(self.request(), before)
+
+    def test_range_with_future_tail_is_saved_and_scoped_to_current_run(self):
+        self.db.execute("UPDATE volumes SET title='Batman',year=2025 WHERE id=1")
+        self.db.execute("UPDATE volumes SET title='Batman',year=2016 WHERE id=2")
+        self.db.execute("UPDATE issues SET issue_number='15',calculated_issue_number=15 WHERE id=1")
+        self.db.execute("UPDATE issues SET issue_number='17',calculated_issue_number=17 WHERE id=2")
+        self.db.execute("""INSERT INTO issues
+            (comicvine_id,volume_id,issue_number,calculated_issue_number,date)
+            VALUES (616,1,'16',16,'2026-12-02')""")
+        data = [dict(title='The Assassination of Bruce Wayne', volume=3,
+                     issue_range=[15,19], missing_extras=['Batman 2026 Annual #1'])]
+        preview = self.preview(data)['books'][0]
+        self.assertEqual([i['comicvine_id'] for i in preview['issues']], [501,616])
+        self.assertEqual(preview['owned_count'], 1)
+        self.assertEqual([r['label'] for r in preview['extra_requirements']],
+                         ['Batman (2025) #17','Batman (2025) #18','Batman (2025) #19',
+                          'Batman 2026 Annual #1'])
+        self.assertTrue(all(r['watchable'] for r in preview['extra_requirements']))
+        self.assertEqual(preview['extra_requirements'][0]['matches'], [])
+        self.apply(data)
+        self.request('POST', '/1/assemble', status=409)
+        self.db.execute("""INSERT INTO issues
+            (comicvine_id,volume_id,issue_number,calculated_issue_number,date)
+            VALUES (617,1,'17',17,'2099-01-01')""")
+        book = self.request()[0]
+        self.assertEqual(book['extra_requirements'][0]['item']['comicvine_id'], 617)
+        self.assertTrue(book['extra_requirements'][0]['item']['upcoming'])
+        self.assertEqual(self.request(suffix=self.path)['books'][0]['missing_extras'],
+                         'Batman (2025) #17; Batman (2025) #18; Batman (2025) #19; Batman 2026 Annual #1')
+        self.request('POST', '/1/assemble', status=409)
 
     def test_stale_draft_and_shelf(self):
         token = self.preview(self.map)['token']

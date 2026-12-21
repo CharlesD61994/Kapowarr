@@ -10,6 +10,7 @@ from backend.base.definitions import KapowarrException
 
 from backend.features.tpb.books import Conflict, read_books
 from backend.features.tpb.boundaries import boundaries, export_map
+from backend.features.tpb.library import resolve
 from backend.features.tpb.service import _series, manual_book, shelf, resolve_extra
 from backend.features.tpb.storage import archive_path, builds, jobs, private_root, locate, recovered_path
 from backend.features.tpb.worker import enqueue
@@ -50,7 +51,14 @@ def register_tpb(api, auth, return_api):
                 data = request.get_json(silent=True)
                 if not isinstance(data, dict) or set(data) != {'isbn'}:
                     raise ValueError('Enter an ISBN')
-                return return_api(catalog.propose(db, volume_id, data['isbn']))
+                result = catalog.propose(db, volume_id, data['isbn'])
+                matches = [m for c in result['candidates'] for r in c['refs'] for m in r['matches']]
+                items = resolve(db, (m['comicvine_id'] for m in matches))
+                for match in matches:
+                    item = items[match['comicvine_id']]
+                    match.update({k: item.get(k) for k in
+                                  ('owned', 'upcoming', 'release_date', 'release_date_kind', 'title')})
+                return return_api(result)
             if action == 'cover':
                 if request.method in ('GET', 'HEAD'):
                     return send_file(BytesIO(covers.current(db, volume_id, book_id)),
