@@ -5,10 +5,10 @@ import json
 
 from flask import request, send_file
 
-from backend.features.tpb import catalog, covers, migration, komga
+from backend.features.tpb import catalog, covers, migration, komga, publication
 from backend.base.definitions import KapowarrException
 
-from backend.features.tpb.books import Conflict
+from backend.features.tpb.books import Conflict, read_books
 from backend.features.tpb.boundaries import boundaries, export_map
 from backend.features.tpb.service import _series, manual_book, shelf, resolve_extra
 from backend.features.tpb.storage import archive_path, builds, jobs, private_root, locate, recovered_path
@@ -27,6 +27,7 @@ def register_tpb(api, auth, return_api):
     @api.route(base + '/jobs', methods=['GET'], defaults={'action': 'jobs'})
     @api.route(base + '/assemble', methods=['POST'], defaults={'action': 'assemble'})
     @api.route(base + '/<int:book_id>/<any(check,assemble,disassemble,publish):action>', methods=['POST'])
+    @api.route(base + '/<int:book_id>/retire', methods=['GET','POST'], defaults={'action': 'retire'})
     @api.route(base + '/<int:book_id>/archive', methods=['GET'], defaults={'action': 'file'})
     @api.route(base + '/<int:book_id>/archive/<int:cv>', methods=['GET'], defaults={'action': 'file'})
     @api.route(base + '/boundaries', methods=['GET', 'POST', 'PUT'],
@@ -62,6 +63,19 @@ def register_tpb(api, auth, return_api):
                 return return_api(covers.select(db, volume_id, book_id, request.get_json(silent=True)))
             if action == 'jobs':
                 return return_api(jobs(db, _series(db, volume_id)))
+            if action == 'retire':
+                if request.method in ('GET','HEAD'):
+                    books = read_books(db, _series(db, volume_id), book_id)
+                    if not books:
+                        raise LookupError('No TPB found')
+                    if db.execute("SELECT 1 FROM tpb_jobs WHERE book_id=? AND status IN ('queued','running')",
+                                  (book_id,)).fetchone():
+                        raise Conflict('TPB operation already in progress')
+                    return return_api(publication.review_retained(db, books[0]))
+                data = request.get_json(silent=True)
+                if not isinstance(data, dict) or set(data) != {'approvals'}:
+                    raise ValueError('Review and confirm individual issue files first')
+                return return_api(enqueue(db, volume_id, book_id, action, data['approvals']), code=202)
             if action == 'file':
                 build = builds(db, _series(db, volume_id)).get(book_id)
                 if not build or not (build['verified'] if cv is None else cv in build['recovered']):

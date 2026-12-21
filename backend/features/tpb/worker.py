@@ -25,8 +25,16 @@ _running = set()
 log = logging.getLogger(__name__)
 
 
-def enqueue(db, volume_id, book_id, action):
-    if action not in ('check', 'assemble', 'disassemble', 'publish') or (
+def enqueue(db, volume_id, book_id, action, approvals=None):
+    if action == 'retire':
+        if (not isinstance(approvals, list) or not 1 <= len(approvals) <= 500
+                or any(not isinstance(a, dict) or set(a) != {'file_id','token'}
+                       or type(a['file_id']) is not int or a['file_id'] <= 0
+                       or not isinstance(a['token'], str) or not re.fullmatch('[0-9a-f]{64}',a['token'])
+                       for a in approvals)
+                or len({a['file_id'] for a in approvals}) != len(approvals)):
+            raise ValueError('Review and confirm individual issue files first')
+    if action not in ('check', 'assemble', 'disassemble', 'publish', 'retire') or (
             book_id is None and action != 'assemble'):
         raise ValueError('Unknown TPB action')
     if book_id is not None:
@@ -49,7 +57,7 @@ def enqueue(db, volume_id, book_id, action):
                 if book_id is not None:
                     raise Conflict('TPB operation already in progress')
                 continue
-            if action in ('disassemble','publish') and not db.execute("""
+            if action in ('disassemble','publish','retire') and not db.execute("""
                 SELECT 1 FROM tpb_builds WHERE book_id=? AND revision=?
             """, (key, rev)).fetchone():
                 raise Conflict('No verified assembly to restore')
@@ -74,9 +82,10 @@ def enqueue(db, volume_id, book_id, action):
                     continue
             db.execute('DELETE FROM tpb_cover_updates WHERE book_id=?', (key,))
             db.execute("""
-                INSERT OR REPLACE INTO tpb_jobs(book_id, revision, action, status, total)
-                VALUES (?, ?, ?, 'queued', ?)
-            """, (key, rev, action, len(book['issues'])))
+                INSERT OR REPLACE INTO tpb_jobs(book_id, revision, action, status, total, checks)
+                VALUES (?, ?, ?, 'queued', ?, ?)
+            """, (key, rev, action, len(approvals) if action == 'retire' else len(book['issues']),
+                  json.dumps(approvals) if action == 'retire' else '[]'))
             queued.append(key)
     except BaseException:
         db.execute('ROLLBACK TO tpb_enqueue')
@@ -357,6 +366,21 @@ def _execute(db, job):
         for path in root.glob('.kapowarr-tpb-*.partial'):
             if re.fullmatch(r'\.kapowarr-tpb-[0-9a-f]{32}\.partial', path.name) and not path.is_symlink():
                 path.unlink()
+    if action == 'retire':
+        try:
+            remaining = publication.retire_confirmed(db, book, json.loads(job['checks']), progress)
+        except Exception:
+            # A later candidate can fail after an earlier one was removed.
+            # Queue Komga reconciliation even for that partially completed job.
+            if db.execute('SELECT progress FROM tpb_jobs WHERE book_id=?', (key,)).fetchone()[0]:
+                try:
+                    komga.mark_changed(db, key)
+                except Exception:
+                    log.exception('Could not queue Komga synchronization for book %s', key)
+            raise
+        db.execute("UPDATE tpb_jobs SET checks='[]',error=? WHERE book_id=?",
+                   (f'TPB verified; {remaining} unconfirmed or protected file(s) retained' if remaining else None, key))
+        return
     if action == 'import':
         from backend.features.tpb.migration import adopt
         adopt(db, job, book, root, progress)

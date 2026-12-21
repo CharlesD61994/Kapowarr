@@ -372,7 +372,7 @@ function setupTPBs(parent, apiKey, initialShelf) {
 		info.append(status);
         if (assembled && build.retained) info.append(node('small',
             build.retained + ' original file(s) retained · finalize to verify duplicates'));
-        else if (assembled && job?.action === 'publish' && job.status === 'done')
+        else if (assembled && ['publish','retire'].includes(job?.action) && job.status === 'done')
             info.append(node('small', 'Finalized · no duplicate individual files remain'));
         if (book.missing_extras) {
             const extras = node('p', 'Review the extra issues below before assembling.');
@@ -391,7 +391,7 @@ function setupTPBs(parent, apiKey, initialShelf) {
             jobState.className = 'tpb-job-state';
             info.append(jobState);
         }
-		if (job?.error && (!assembled || ['cover','publish','assemble','disassemble','import'].includes(job.action))) {
+		if (job?.error && (!assembled || ['cover','publish','retire','assemble','disassemble','import'].includes(job.action))) {
 			const error = node('p', job.error);
 			error.className = 'tpb-error';
 			info.append(error);
@@ -473,7 +473,8 @@ function setupTPBs(parent, apiKey, initialShelf) {
 					actions.append(link);
 					secondary.push(button('Disassemble', () => act('disassemble')));
                     if (build.published === false || build.needs_finalization || build.retained) {
-                        const publish = button(build.published ? 'Finalize TPB' : 'Publish to library', () => act('publish'));
+                        const publish = button(build.published ? 'Finalize TPB' : 'Publish to library',
+                            () => build.published && build.retained ? run(() => reviewRetained(book)) : act('publish'));
                         publish.className = 'tpb-primary tpb-assemble';
                         info.append(publish);
                     }
@@ -539,6 +540,37 @@ function setupTPBs(parent, apiKey, initialShelf) {
 		if (preview || showMembers) entry.append(list);
 		return entry;
 	}
+
+    async function reviewRetained(book) {
+        message.textContent = 'Verifying TPB and retained individual files…';
+        const endpoint = base + '/' + book.id + '/retire';
+        const {result: files} = await fetchAPI(endpoint, apiKey);
+        const approvals = [];
+        const blocked = [];
+        for (const file of files) {
+            if (file.status === 'blocked') {
+                blocked.push(file.label + ' · ' + file.reason);
+                continue;
+            }
+            if (file.status === 'different' && !window.confirm(
+                file.label + (file.title ? ' · ' + file.title : '') + '\n\n' +
+                file.filename + '\n' +
+                'Individual copy: ' + file.individual_pages + ' pages. TPB: ' + file.tpb_pages + ' pages.\n' +
+                'The page contents differ. The assembled TPB is verified.\n\n' +
+                'Permanently delete this individual copy and keep ONLY the version inside the TPB? ' +
+                'Disassembly will restore the TPB version, not this copy.')) continue;
+            approvals.push({file_id: file.file_id, token: file.token});
+        }
+        if (!approvals.length) {
+            message.textContent = blocked.length ? 'No files removed · ' + blocked.join(' · ') : 'No files removed';
+            if (blocked.length) window.alert('Protected files were not removed:\n' + blocked.join('\n'));
+            await shelf();
+            return;
+        }
+        await sendAPI('POST', endpoint, apiKey, {}, {approvals});
+        message.textContent = 'Finalizing ' + approvals.length + ' reviewed issue file(s)…';
+        await shelf();
+    }
 
 	async function start(path) {
 		const response = await sendAPI('POST', base + path, apiKey);
@@ -744,7 +776,8 @@ function setupTPBs(parent, apiKey, initialShelf) {
         const busy = result.some(book => ['queued', 'running'].includes(book.job?.status));
         el('all').disabled = busy || !result.some(book => book.owned_count === book.issues.length &&
             !book.missing_extras && book.confidence !== 'estimated' && (!book.build?.verified || book.build.published === false || book.build.recovered.length === book.issues.length));
-        if (!busy && message.textContent === 'Verifying TPB and retiring duplicate originals…')
+        if (!busy && (message.textContent === 'Verifying TPB and retiring duplicate originals…' ||
+                /^Finalizing \d+ reviewed issue file\(s\)…$/.test(message.textContent)))
             message.textContent = '';
         if (busy || activeSearches.size || result.some(b => displayIssues(b).some(i => i.acquisition === 'queued')))
             scheduleShelf();

@@ -305,6 +305,40 @@ def smoke(browser, width):
         page.evaluate("window.dispatchEvent(new Event('kapowarr:issues-updated'))")
         event.get_by_role('link', name='Download TPB').wait_for()
         assert page.evaluate("oldThumb.isConnected")
+        # A reimported crossover variant stays intact until the user approves
+        # that exact file, then it disappears without reassembling the TPB.
+        alternate = root / 'Action Comics' / '1.cbz'
+        art = BytesIO()
+        Image.new('RGB', (4, 4), 'red').save(art, 'PNG')
+        with ZipFile(alternate, 'w') as z:
+            z.writestr('page.png', art.getvalue())
+        with app.app_context():
+            db = get_db()
+            db.execute('INSERT INTO files(filepath,size) VALUES (?,?)',
+                       (str(alternate), alternate.stat().st_size))
+            db.execute('INSERT INTO issues_files VALUES (?,2,0)', (db.lastrowid,))
+            db.connection.commit()
+        page.reload()
+        finalizer = event.get_by_role('button', name='Finalize TPB')
+        finalizer.wait_for()
+        dialogs = []
+        def confirm_retirement(dialog, accept):
+            dialogs.append(dialog.message)
+            if accept:
+                dialog.accept()
+            else:
+                dialog.dismiss()
+        page.once('dialog', lambda dialog: confirm_retirement(dialog, False))
+        finalizer.click()
+        expect(page.locator('#tpb-status')).to_have_text('No files removed')
+        assert alternate.exists() and 'Action Comics (2023) #1' in dialogs[-1]
+        assert 'page contents differ' in dialogs[-1]
+        page.once('dialog', lambda dialog: confirm_retirement(dialog, True))
+        finalizer.click()
+        event.get_by_text('Finalized · no duplicate individual files remain').wait_for()
+        assert not alternate.exists()
+        assert event.get_by_role('link', name='Download TPB').is_visible()
+        assert len(dialogs) == 2
         # Test the native search button using exact resolved issue identities only.
         missing = dict(title='Uncollected crossover', issues=[
             {'comicvine_id': 501}, {'comicvine_id': 504}])

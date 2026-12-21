@@ -3,6 +3,7 @@
 The verified library CBZ is the sole retained archive. The embedded index
 contains all pages and original issue metadata needed for reconstruction.
 """
+import hashlib
 import json
 import os
 import re
@@ -225,6 +226,129 @@ def publish(db, book, source, private, adopted=None):
     if row and row['sha'] != final.sha:
         _remove(archive_path(private, row['sha']), private, row['sha'])
     return list(dict.fromkeys(retained))
+
+
+def _verified_publication(db, book):
+    """Only the current, fully indexed, active library archive can authorize retirement."""
+    row = db.execute("""SELECT p.path,p.sha,a.recovered FROM tpb_publications p
+        JOIN tpb_builds a ON a.book_id=p.book_id AND a.sha=p.sha
+        WHERE p.book_id=? AND p.active=1 AND a.revision=?""",
+        (book['id'], book['revision'])).fetchone()
+    if not row or json.loads(row[2]):
+        raise ValueError('A verified assembled TPB is required')
+    _, root = _root_for_book(db, book)
+    try:
+        final = archive.inspect_source(Path(row[0]), root, expected=row[1])
+    except (OSError, ValueError, RuntimeError, BadZipFile) as exc:
+        raise ValueError('Published TPB missing, damaged or unsafe; original files preserved') from exc
+    if not final.indexed or list(final.entries) != book['issues']:
+        raise ValueError('Published TPB has the wrong members')
+    return final
+
+
+def _retained_candidates(db, book):
+    return db.execute("""SELECT f.id AS file_id,f.filepath,i.id AS issue_id,
+        i.comicvine_id AS cv,i.volume_id,i.issue_number,i.title AS issue_title,v.title AS series_title,v.year
+        FROM tpb_members m JOIN issues i ON i.comicvine_id=m.issue_cv
+        JOIN issues_files l ON l.issue_id=i.id JOIN files f ON f.id=l.file_id
+        JOIN volumes v ON v.id=i.volume_id WHERE m.book_id=?
+        AND NOT EXISTS(SELECT 1 FROM tpb_publications p WHERE p.path=f.filepath)
+        ORDER BY m.position,f.id""", (book['id'],)).fetchall()
+
+
+def _single_association(db, row):
+    return ([r[0] for r in db.execute('SELECT issue_id FROM issues_files WHERE file_id=?',
+                                      (row['file_id'],))] == [row['issue_id']]
+            and not db.execute('SELECT 1 FROM volume_files WHERE file_id=?', (row['file_id'],)).fetchone()
+            and not db.execute('SELECT 1 FROM tpb_publications WHERE path=?', (row['filepath'],)).fetchone())
+
+
+def _retained_review(db, book, final, row):
+    path = Path(row['filepath'])
+    cv = row['cv']
+    info = dict(file_id=row['file_id'], comicvine_id=cv, filename=path.name,
+                label=f"{row['series_title']} ({row['year'] or '–'}) #{row['issue_number']}",
+                title=row['issue_title'] or '', status='blocked')
+    if not _single_association(db, row):
+        return dict(info, reason='Shared file'), None
+    try:
+        own_folder, own_root = _folder(db, row['volume_id'])
+        path.relative_to(own_folder)
+        # Do not permit removing an archive that might itself contain multiple issues.
+        current = archive.inspect_source(path, own_root, cv=cv)
+        if current.indexed:
+            return dict(info, reason='Indexed collection'), None
+    except (OSError, ValueError, RuntimeError, BadZipFile, KeyError, TypeError, IndexError, SyntaxError):
+        return dict(info, reason='Unsafe, unreadable or unsupported issue archive'), None
+    entry = final.entries[cv]
+    a = [p['sha256'] for p in current.entries[cv]['pages']]
+    b = [p['sha256'] for p in entry['pages']]
+    # The review token represents the specific version the user saw: native
+    # association, individual bytes/stat, and the actual verified TPB/revision.
+    # It is not an authorization bypass; execution verifies all these again.
+    token = hashlib.sha256(json.dumps([book['id'],book['revision'],final.sha,
+        row['file_id'],row['issue_id'],cv,row['filepath'],current.sha,current.version],
+        separators=(',', ':')).encode()).hexdigest()
+    return dict(info, status='identical' if a == b else 'different',
+                individual_pages=len(a), tpb_pages=len(b), token=token), current
+
+
+def review_retained(db, book):
+    final = _verified_publication(db, book)
+    return [_retained_review(db, book, final, row)[0] for row in _retained_candidates(db, book)
+            if Path(row['filepath']).exists() or Path(row['filepath']).is_symlink()]
+
+
+def retire_confirmed(db, book, approvals, progress):
+    """Retire only explicitly reviewed copies; never silently discard alternatives."""
+    final = _verified_publication(db, book)
+    candidates = {r['file_id']: r for r in _retained_candidates(db, book)}
+    prepared = []
+    # Review the entire selection before touching any source.
+    for approval in approvals:
+        row = candidates.get(approval['file_id'])
+        if not row:
+            raise ValueError('Issue file association changed; review again')
+        info, current = _retained_review(db, book, final, row)
+        if current is None or info.get('token') != approval['token']:
+            raise ValueError('Issue file changed or is unsafe; review again')
+        prepared.append((row, current))
+    for index, (row, current) in enumerate(prepared, 1):
+        db.execute('BEGIN IMMEDIATE')
+        try:
+            published = _manifest(db, book['id'])
+            if (not published or not published['active'] or published['sha'] != final.sha
+                    or published['path'] != str(final.path)
+                    or not unchanged(final.path, final.version, final.sha)):
+                raise ValueError('Published archive changed; remaining sources preserved')
+            links = db.execute("""SELECT f.filepath,i.comicvine_id,i.volume_id FROM files f
+                JOIN issues_files l ON l.file_id=f.id JOIN issues i ON i.id=l.issue_id
+                JOIN tpb_members m ON m.issue_cv=i.comicvine_id JOIN tpb_books b ON b.id=m.book_id
+                WHERE f.id=? AND i.id=? AND b.id=? AND b.revision=?""",
+                (row['file_id'],row['issue_id'],book['id'],book['revision'])).fetchone()
+            if (not links or tuple(links) != (row['filepath'],row['cv'],row['volume_id'])
+                    or not _single_association(db, row)
+                    or archive.stamp(current.path) != current.version):
+                raise ValueError('Issue file changed or became shared; review again')
+            folder, root = _folder(db, row['volume_id'])
+            current.path.relative_to(folder)
+            if root != current.root:
+                raise ValueError('Issue folder changed; review again')
+            # Verify that native ownership will survive the removal even after
+            # a library reimport replaced the old native associations.
+            _bind(db, final.path, book['issues'])
+            _remove(current.path, current.root, current.sha)
+            db.execute('DELETE FROM issues_files WHERE file_id=? AND issue_id=?',
+                       (row['file_id'],row['issue_id']))
+            db.execute('DELETE FROM files WHERE id=?', (row['file_id'],))
+            db.connection.commit()
+        except BaseException:
+            db.connection.rollback()
+            raise
+        progress(index)
+    # Report skipped/blocked/unconfirmed files; never remove them on a replay.
+    return len({r['file_id'] for r in _retained_candidates(db, book)
+                if Path(r['filepath']).exists() or Path(r['filepath']).is_symlink()})
 
 
 def _restore_name(entry, cv, number):

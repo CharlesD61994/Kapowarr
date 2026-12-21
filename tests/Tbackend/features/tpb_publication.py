@@ -172,6 +172,104 @@ class PublicationTests(LibraryFixture):
         self.assertEqual(book['build']['retained'], 1)
         self.assertIn('different pages', book['job']['error'])
 
+    def _reimport_alternate(self, index=1, color='red'):
+        with ZipFile(self.paths[index], 'w') as z:
+            z.writestr('page.png', png(color))
+        self.db.execute('INSERT INTO files(filepath,size) VALUES (?,?)',
+                        (str(self.paths[index]), self.paths[index].stat().st_size))
+        fid = self.db.lastrowid
+        self.db.execute('INSERT INTO issues_files VALUES (?,?,0)', (fid,index+1))
+        self.db.connection.commit()
+        return fid
+
+    def _retirement(self, approvals, state='done'):
+        self.request('POST','/1/retire',{'approvals':approvals},202)
+        until = time.monotonic()+8
+        while time.monotonic()<until:
+            job = self.request(suffix='/jobs')['1']
+            if job['status'] in ('done','failed'):
+                self.assertEqual(job['status'],state,job)
+                return self.request(suffix='/1')
+            time.sleep(.02)
+        self.fail('Retirement worker timed out')
+
+    @staticmethod
+    def _approval(review):
+        return {k:review[k] for k in ('file_id','token')}
+
+    def test_explicitly_confirm_alternate_reimport_and_restore_tpb_version(self):
+        self.wait('assemble')
+        original_archive = self.path().read_bytes()
+        fid = self._reimport_alternate()
+        reviews = self.request(suffix='/1/retire')
+        self.assertEqual(len(reviews),1)
+        review = reviews[0]
+        self.assertEqual((review['file_id'],review['comicvine_id'],review['status'],
+                          review['individual_pages'],review['tpb_pages']), (fid,502,'different',1,1))
+        self.assertTrue(self.paths[1].exists())
+        self.request('POST','/1/retire',{'approvals':[]},400)
+        book = self._retirement([self._approval(review)])
+        self.assertEqual(book['build']['retained'],0)
+        self.assertFalse(self.paths[1].exists())
+        self.assertEqual(self.path().read_bytes(),original_archive)
+        self.assertIn(2,publication.hidden_collected_volumes(self.db))
+        self.assertEqual(book['owned_count'],2)
+        self.wait('disassemble')
+        self.assertEqual(ZipFile(self.paths[1]).read('000001.png'),png('green'))
+        self.assertFalse(self.db.execute('PRAGMA foreign_key_check').fetchall())
+
+    def test_retirement_only_removes_confirmed_file(self):
+        self.wait('assemble')
+        first = self._reimport_alternate(0,'blue')
+        second = self._reimport_alternate()
+        reviews = {r['file_id']:r for r in self.request(suffix='/1/retire')}
+        book = self._retirement([self._approval(reviews[second])])
+        self.assertEqual(book['build']['retained'],1)
+        self.assertTrue(self.paths[0].exists())
+        self.assertFalse(self.paths[1].exists())
+        self.assertIn('retained',book['job']['error'])
+        self.assertEqual(self.request(suffix='/1/retire')[0]['file_id'],first)
+
+    def test_retirement_rejects_changed_source_shared_file_and_damaged_tpb(self):
+        self.wait('assemble')
+        fid = self._reimport_alternate()
+        review = self.request(suffix='/1/retire')[0]
+        with ZipFile(self.paths[1],'w') as z:
+            z.writestr('page.png',png('blue'))
+        with self.assertLogs(worker.log,level='ERROR'):
+            self._retirement([self._approval(review)],'failed')
+        self.assertTrue(self.paths[1].exists())
+        review = self.request(suffix='/1/retire')[0]
+        self.db.execute('INSERT INTO issues_files VALUES (?,3,0)',(fid,))
+        self.db.connection.commit()
+        self.assertEqual(self.request(suffix='/1/retire')[0]['status'],'blocked')
+        with self.assertLogs(worker.log,level='ERROR'):
+            self._retirement([self._approval(review)],'failed')
+        self.assertTrue(self.paths[1].exists())
+        self.db.execute('DELETE FROM issues_files WHERE file_id=? AND issue_id=3',(fid,))
+        self.db.connection.commit()
+        review = self.request(suffix='/1/retire')[0]
+        self.path().write_bytes(b'broken TPB')
+        self.request(suffix='/1/retire',status=400)
+        with self.assertLogs(worker.log,level='ERROR'):
+            self._retirement([self._approval(review)],'failed')
+        self.assertTrue(self.paths[1].exists())
+
+    def test_retirement_blocks_unsupported_and_indexed_files(self):
+        self.wait('assemble')
+        public = self.path()
+        fid = self._reimport_alternate()
+        self.paths[1].write_bytes(b'unsupported archive')
+        review = self.request(suffix='/1/retire')[0]
+        self.assertEqual(review['status'],'blocked')
+        self.assertNotIn('token',review)
+        self.paths[1].write_bytes(public.read_bytes())
+        review = self.request(suffix='/1/retire')[0]
+        self.assertEqual(review['status'],'blocked')
+        self.assertEqual(review['reason'],'Indexed collection')
+        self.assertNotIn('token',review)
+        self.assertTrue(self.paths[1].exists())
+
     def test_duplicate_collection_alias_hidden_only_if_verified_same_file(self):
         self.wait('assemble')
         public = self.path()
