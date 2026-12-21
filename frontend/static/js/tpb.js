@@ -14,6 +14,10 @@ function setupTPBs(parent, apiKey) {
 	let shelfBooks = [];
 	let coverSession = null;
 	let coverBatch = null;
+	const mounted = new Map();
+	let activeSearches = new Set();
+	let shelfGeneration = 0;
+	let refresh;
 
 	function node(tag, text) {
 		const element = document.createElement(tag);
@@ -33,21 +37,20 @@ function setupTPBs(parent, apiKey) {
 		pending = true;
 		el('map').disabled = el('add-lookup').disabled = form.querySelector('fieldset').disabled = true;
 		el('panel').setAttribute('aria-busy', 'true');
-		message.textContent = 'Loading…';
+		
 		try {
 			await action();
 		} catch (error) {
 			const body = error instanceof Response ? await error.json().catch(() => null) : null;
 			message.textContent = body?.error || error.message || 'Could not load TPB data. Please retry.';
-            message.scrollIntoView({block: 'center'});
+
 		} finally {
-			if (message.textContent === 'Loading…') message.textContent = '';
 			el('map').disabled = el('add-lookup').disabled = form.querySelector('fieldset').disabled = false;
 			el('panel').removeAttribute('aria-busy');
 			pending = false;
 			if (refreshOnRelease && form.hidden && el('map').hidden) {
 				refreshOnRelease = false;
-				setTimeout(() => run(shelf), 0);
+				scheduleShelf(0);
 			}
 		}
 	}
@@ -68,8 +71,7 @@ function setupTPBs(parent, apiKey) {
 	// Keep all paths tied to the native issue identity, including crossover volumes.
 	function searchables(book) {
 		return book.confidence === 'estimated' ? [] : displayIssues(book).filter(item =>
-			!item.owned && item.issue_id && item.volume_id && item.monitored &&
-			item.series_monitored && item.acquisition === 'none');
+			!item.owned && item.issue_id && item.volume_id && item.acquisition === 'none');
 	}
 
 
@@ -103,35 +105,52 @@ function setupTPBs(parent, apiKey) {
         await shelf();
         message.textContent = item.owned ? 'Issue already owned · confirm the extra issues and reading order.' :
             'Issue found in ' + label(item) + ' · confirm the extra issues and reading order.';
-        if (!item.owned && item.acquisition !== 'queued' && typeof showManualSearch === 'function')
-            showManualSearch(apiKey, item.issue_id, item.volume_id);
+        if (!item.owned && item.acquisition === 'none') {
+            const queued = await queueSearch(item);
+            await shelf();
+            message.textContent = (queued ? 'Issue search queued' : 'Issue search already in progress') +
+                ' · confirm the extra issues and reading order.';
+        }
     }
 
-	async function searchMissing(book) {
-		// Re-read the shelf before submitting anything: the displayed card can be stale.
-		const {result: latest} = await fetchAPI(base, apiKey);
-		const currentBook = latest.find(item => item.id === book.id);
-		if (!currentBook) throw Error('TPB no longer exists. Refresh the series.');
-		const {result: tasks} = await fetchAPI('/system/tasks', apiKey);
-		const active = new Set(tasks.filter(t => t.action === 'auto_search_issue')
-			.map(t => t.volume_id + ':' + t.issue_id));
-		let queued = 0, failures = 0;
-		for (const item of searchables(currentBook)) {
-			const key = item.volume_id + ':' + item.issue_id;
-			if (active.has(key)) continue;
-			try {
-				await sendAPI('POST', '/system/tasks', apiKey, {}, {
-					cmd: 'auto_search_issue', volume_id: item.volume_id, issue_id: item.issue_id
-				});
-				active.add(key);
-				queued++;
-			} catch (error) { failures++; }
-		}
-		await shelf();
-		message.textContent = queued + ' issue search' + (queued === 1 ? '' : 'es') + ' queued' +
-			(failures ? ' · ' + failures + ' could not be queued' : '') +
-			(!queued && !failures ? ' · no eligible missing issues (already queued, unmonitored or unresolved)' : '');
-	}
+    const searchKey = item => item.volume_id + ':' + item.issue_id;
+    const isSearching = item => activeSearches.has(searchKey(item));
+
+    async function queueSearch(item) {
+        const key = searchKey(item);
+        if (isSearching(item) || item.owned || item.acquisition !== 'none') return false;
+        await sendAPI('POST', '/system/tasks', apiKey, {}, {
+            cmd: 'auto_search_issue', volume_id: item.volume_id, issue_id: item.issue_id,
+            explicit: true
+        });
+        activeSearches.add(key);
+        return true;
+    }
+
+    async function searchIssue(item) {
+        if (await queueSearch(item)) {
+            message.textContent = 'Issue search queued · ' + label(item);
+        }
+        await shelf();
+    }
+
+    async function searchMissing(book) {
+        // Re-read the shelf and native queue before submitting anything.
+        const {result: latest} = await fetchAPI(base, apiKey);
+        const currentBook = latest.find(item => item.id === book.id);
+        if (!currentBook) throw Error('TPB no longer exists. Refresh the series.');
+        await refreshSearches();
+        let queued = 0, failures = 0;
+        for (const item of searchables(currentBook)) {
+            try {
+                if (await queueSearch(item)) queued++;
+            } catch (error) { failures++; }
+        }
+        await shelf();
+        message.textContent = queued + ' issue search' + (queued === 1 ? '' : 'es') + ' queued' +
+            (failures ? ' · ' + failures + ' could not be queued' : '') +
+            (!queued && !failures ? ' · no eligible missing issues (already queued or unresolved)' : '');
+    }
 
 	function titleIcon(control, file, name) {
 		const image = node('img', '');
@@ -163,8 +182,6 @@ function setupTPBs(parent, apiKey) {
 	async function coverLookup(book, isbn = '') {
 		coverSession = {id: book.id, isbn: isbn || book.isbn || '', loading: true, result: null, error: ''};
 		await shelf();
-		el('books').querySelector('[data-book-id="' + book.id + '"] .tpb-cover-review')
-			?.scrollIntoView({block: 'nearest'});
 		try {
 			const response = await sendAPI('POST', base + '/' + book.id + '/cover', apiKey, {},
 				isbn ? {isbn} : {});
@@ -227,7 +244,7 @@ function setupTPBs(parent, apiKey) {
 					const response = await sendAPI('PUT', base + '/' + book.id + '/cover', apiKey, {},
 						{revision: result.revision, sha256: result.sha256, isbn: result.isbn});
 					const {result: saved} = await response.json();
-					if (saved.queued) message.textContent = 'Updating the assembled CBZ. Original issues stay in place.';
+					if (saved.queued) message.textContent = 'Updating the assembled CBZ.';
 					await nextCover();
 				})));
 			panel.append(candidate);
@@ -294,7 +311,7 @@ function setupTPBs(parent, apiKey) {
 				image.alt = book.title + ' cover';
 				image.loading = 'lazy';
 				image.src = url_base + '/api' + base + '/' + book.id + '/cover?api_key=' +
-					encodeURIComponent(apiKey) + '&revision=' + book.revision;
+					encodeURIComponent(apiKey) + '&revision=' + coverKey(book);
 				placeholder.hidden = true;
 				image.addEventListener('error', () => { image.hidden = true; placeholder.hidden = false; });
 				cover.append(image);
@@ -310,7 +327,7 @@ function setupTPBs(parent, apiKey) {
         const total = members.length;
         const owned = members.filter(item => item.owned).length;
         const otherSeries = hasExtras || members.some(item => item.volume_id !== parent.id);
-		const state = hasExtras ? (assembled ? 'Assembled · extra issues need review' : 'Confirm extra issues and reading order') : assembled ? 'Assembled' : restored ? 'Disassembled' : build && !build.verified ?
+		const state = hasExtras ? (assembled ? 'Assembled · extra issues need review' : 'Confirm extra issues and reading order') : assembled ? (build.published === false ? 'Assembled · not in library' : 'Assembled') : restored ? 'Disassembled' : build && !build.verified ?
 			(build.problem || 'Archive missing or changed') : book.confidence === 'estimated' ? 'Review boundaries' : owned === total ? 'Ready to assemble' :
 			(total - owned) + ' issues missing';
 		const numbers = book.issues.map(item => String(item.number ?? ''));
@@ -336,6 +353,8 @@ function setupTPBs(parent, apiKey) {
 		const status = node('p', state);
 		status.className = assembled ? 'tpb-complete' : 'tpb-state';
 		info.append(status);
+        if (assembled && build.retained) info.append(node('small',
+            build.retained + ' original file(s) retained · review shared or different sources'));
         if (book.missing_extras) {
             const extras = node('p', 'Review the extra issues below before assembling.');
             extras.className = 'tpb-error';
@@ -348,8 +367,12 @@ function setupTPBs(parent, apiKey) {
 			progress.setAttribute('aria-label', busy ? 'Assembly progress' : 'Owned issues');
 			info.append(progress);
 		}
-		if (busy) info.append(node('p', job.action + ' · ' + job.status + ' · ' + job.progress + '/' + job.total));
-		if (job?.error && (!assembled || job.action === 'cover')) {
+		if (busy) {
+            const jobState = node('p', job.action + ' · ' + job.status + ' · ' + job.progress + '/' + job.total);
+            jobState.className = 'tpb-job-state';
+            info.append(jobState);
+        }
+		if (job?.error && (!assembled || ['cover','publish','assemble','disassemble','import'].includes(job.action))) {
 			const error = node('p', job.error);
 			error.className = 'tpb-error';
 			info.append(error);
@@ -369,7 +392,7 @@ function setupTPBs(parent, apiKey) {
 				const description = node('div', '');
 				const source = item.extraLabel ? (item.matches?.length ? 'Select the exact series run' : 'Series or issue not in library') : item.file_ids.length ? 'Owned' : item.verified_tpb_ids.length ? 'Owned in verified TPB' :
 					item.shared_file_ids.length ? 'Owned · shared file' : !item.issue_id ? 'Outside library' :
-					item.acquisition === 'queued' ? 'In queue' :
+					item.acquisition === 'queued' ? 'In queue' : isSearching(item) ? 'Searching…' :
 					!item.monitored || !item.series_monitored ? 'Missing · Unmonitored' : 'Missing';
 				const check = checks.get(item.comicvine_id);
 				description.append(node('span', item.extraLabel || label(item)), node('small', source + (item.extra && !item.extraLabel ? ' · Confirm reading order' : '') + (check ? ' · ' + check.reason : '')));
@@ -377,9 +400,33 @@ function setupTPBs(parent, apiKey) {
                 if (!preview && item.extraLabel && item.number)
                     line.append(titleIcon(button('', () => run(() => findExtra(book, item.extraLabel))),
                         'search.svg', 'Find issue ' + item.extraLabel));
-				if (!preview && !item.owned && item.issue_id && item.volume_id && item.acquisition !== 'queued' && typeof showManualSearch === 'function')
-					line.append(titleIcon(button('', () => showManualSearch(apiKey, item.issue_id, item.volume_id)),
-						'search.svg', 'Manual search ' + label(item)));
+                if (!preview && !item.owned && item.issue_id && item.volume_id) {
+                    const searching = isSearching(item);
+                    const control = titleIcon(button('', () => run(async () => {
+                        control.disabled = true;
+                        const image = control.querySelector('img');
+                        image.src = url_base + '/static/img/loading.svg';
+                        image.classList.add('spinning');
+                        try { await searchIssue(item); }
+                        finally {
+                            if (control.isConnected && !isSearching(item)) {
+                                control.disabled = false;
+                                image.src = url_base + '/static/img/search.svg';
+                                image.classList.remove('spinning');
+                            }
+                        }
+                    })),
+                        searching ? 'loading.svg' : 'search.svg', 'Search ' + label(item));
+                    control.disabled = searching || item.acquisition !== 'none';
+                    if (searching) control.querySelector('img').classList.add('spinning');
+                    line.append(control);
+                    if (typeof showManualSearch === 'function' && item.acquisition === 'none') {
+                        const manual = cardMenu({title: label(item)}, [
+                            button('Manual search ' + label(item), () => showManualSearch(apiKey, item.issue_id, item.volume_id))
+                        ]);
+                        line.append(manual);
+                    }
+                }
 				if (!preview && build?.recovered.includes(item.comicvine_id))
 					line.append(download('/' + book.id + '/archive/' + item.comicvine_id, 'Download issue'));
 				if (!preview && item.issue_id && item.volume_id === parent.id && typeof showIssueInfo === 'function')
@@ -403,6 +450,11 @@ function setupTPBs(parent, apiKey) {
 						'download.svg', 'Download TPB');
 					actions.append(link);
 					secondary.push(button('Disassemble', () => act('disassemble')));
+                    if (build.published === false) {
+                        const publish = button('Publish to library', () => act('publish'));
+                        publish.className = 'tpb-primary tpb-assemble';
+                        info.append(publish);
+                    }
 				} else {
 					const assemble = button(restored ? 'Assemble again' : build && !build.verified ? 'Repair archive' : 'Assemble', () => act('assemble'));
 					assemble.className = 'tpb-primary tpb-assemble';
@@ -466,7 +518,6 @@ function setupTPBs(parent, apiKey) {
 		return entry;
 	}
 
-	let refresh;
 	async function start(path) {
 		const response = await sendAPI('POST', base + path, apiKey);
         const {result} = await response.json();
@@ -475,32 +526,148 @@ function setupTPBs(parent, apiKey) {
             (result.skipped?.length ? ' · ' + result.skipped.map(b => b.title + ': ' + b.reason).join(' · ') : '');
 	}
 
-	async function shelf() {
-		clearTimeout(refresh);
-		const {result} = await fetchAPI(base, apiKey);
-		shelfBooks = result;
-		el('books').replaceChildren(...result.map(book => card(book)));
-		el('find-covers').disabled = !result.some(book => !book.cover &&
-			!['queued', 'running'].includes(book.job?.status));
-		// Keep native rows in the DOM for Kapowarr's socket handlers, but never duplicate
-		// grouped issues in the main view. Other native issues remain fully interactive.
-		const grouped = new Set(result.flatMap(book => book.issues
-			.filter(item => item.volume_id === parent.id && item.issue_id).map(item => item.issue_id)));
-		const rows = [...document.querySelectorAll('#issues-list tr[data-id]')];
-		for (const row of rows) row.hidden = grouped.has(Number(row.dataset.id));
-		const remaining = rows.filter(row => !row.hidden).length;
-		document.getElementById('volume-issues').hidden = rows.length > 0 && remaining === 0;
-		el('uncollected').hidden = !result.length || !remaining;
-		el('heading').textContent = 'TPBs' + (result.length ? ' · ' + result.length : '');
-		const busy = result.some(book => ['queued', 'running'].includes(book.job?.status));
-		el('all').disabled = busy || !result.some(book => book.owned_count === book.issues.length &&
-			!book.missing_extras && book.confidence !== 'estimated' && (!book.build?.verified || book.build.recovered.length === book.issues.length));
-		if (busy) refresh = setTimeout(() => {
-			if (form.hidden && el('map').hidden && !el('panel').hidden) run(shelf);
-		}, 1200);
-		if (!result.length) message.textContent = 'No TPBs yet.';
-	}
+    async function refreshSearches() {
+        const {result: tasks} = await fetchAPI('/system/tasks', apiKey);
+        activeSearches = new Set(tasks.filter(t => t.action === 'auto_search_issue')
+            .map(t => t.volume_id + ':' + t.issue_id));
+    }
 
+    function coverKey(book) {
+        // The immutable asset, not the book revision, identifies the thumbnail.
+        return book.cover ? (book.cover.sha || book.revision) : '';
+    }
+
+    function reviewKey(book) {
+        if (coverSession?.id !== book.id) return '';
+        return JSON.stringify([coverSession.loading, coverSession.error,
+            coverSession.result?.candidates?.map(c => c.sha256), coverSession.result?.sha256,
+            coverSession.result?.notices, coverBatch?.index, coverBatch?.total]);
+    }
+
+    function reconcile(books) {
+        const container = el('books');
+        const ids = new Set(books.map(b => b.id));
+        for (const [id, saved] of mounted) {
+            if (!ids.has(id)) { saved.entry.remove(); mounted.delete(id); }
+        }
+        let position = container.firstElementChild;
+        for (const book of books) {
+            const key = JSON.stringify({
+                ...book,
+                cover: coverKey(book),
+                job: book.job && {...book.job, progress: 0, total: 0},
+                searches: displayIssues(book).filter(isSearching).map(searchKey)
+            });
+            const cover = coverKey(book), review = reviewKey(book);
+            let saved = mounted.get(book.id);
+            if (!saved || saved.key !== key || saved.review !== review) {
+                const next = card(book);
+                if (!saved) {
+                    saved = {entry: next};
+                    mounted.set(book.id, saved);
+                } else {
+                    const previous = saved.entry;
+                    const oldHeading = previous.querySelector('.tpb-card-heading');
+                    const newHeading = next.querySelector('.tpb-card-heading');
+                    // Never detach an unchanged image, even when job state changes.
+                    if (saved.cover !== cover)
+                        oldHeading.querySelector('.tpb-cover-slot').replaceWith(newHeading.querySelector('.tpb-cover-slot'));
+                    for (const selector of ['.tpb-card-info', '.tpb-card-actions']) {
+                        const old = oldHeading.querySelector(selector);
+                        const fresh = newHeading.querySelector(selector);
+                        if (old && fresh) old.replaceWith(fresh);
+                        else if (fresh) oldHeading.append(fresh);
+                        else old?.remove();
+                    }
+                    // Keep the actively edited ISBN field and the review images.
+                    const oldReview = previous.querySelector('.tpb-cover-review');
+                    const newReview = next.querySelector('.tpb-cover-review');
+                    if (saved.review !== review) {
+                        if (oldReview && newReview) oldReview.replaceWith(newReview);
+                        else if (newReview) oldHeading.after(newReview);
+                        else oldReview?.remove();
+                    }
+                    const oldList = previous.querySelector('.tpb-collected');
+                    const newList = next.querySelector('.tpb-collected');
+                    if (oldList && newList) oldList.replaceWith(newList);
+                    else if (newList) previous.append(newList);
+                    else oldList?.remove();
+                }
+                Object.assign(saved, {key, cover, review});
+            }
+            if (book.job && ['queued', 'running'].includes(book.job.status)) {
+                const progress = saved.entry.querySelector('progress');
+                if (progress) {
+                    progress.max = Math.max(1, book.job.total);
+                    progress.value = book.job.progress;
+                }
+                const status = saved.entry.querySelector('.tpb-job-state');
+                const value = book.job.action + ' · ' + book.job.status + ' · ' + book.job.progress + '/' + book.job.total;
+                if (status && status.textContent !== value) status.textContent = value;
+            }
+            if (saved.entry !== position) container.insertBefore(saved.entry, position);
+            position = saved.entry.nextElementSibling;
+        }
+    }
+
+    function scheduleShelf(delay = 1200) {
+        clearTimeout(refresh);
+        refresh = setTimeout(async () => {
+            if (pending || !form.hidden || !el('map').hidden) {
+                refreshOnRelease = true;
+                return;
+            }
+            try { await shelf(true); }
+            catch (_) { scheduleShelf(2500); }
+        }, delay);
+    }
+
+    async function shelf(background = false) {
+        clearTimeout(refresh);
+        const generation = ++shelfGeneration;
+        // Fetch task state separately, but preserve book data if this endpoint fails.
+        const [{result}, tasks] = await Promise.all([
+            fetchAPI(base, apiKey),
+            fetchAPI('/system/tasks', apiKey).catch(() => null)
+        ]);
+        if (generation !== shelfGeneration || (background && pending)) {
+            refreshOnRelease = true;
+            return;
+        }
+        if (tasks) activeSearches = new Set(tasks.result.filter(t => t.action === 'auto_search_issue')
+            .map(t => t.volume_id + ':' + t.issue_id));
+        shelfBooks = result;
+        reconcile(result);
+        el('find-covers').disabled = !result.some(book => !book.cover &&
+            !['queued', 'running'].includes(book.job?.status));
+        const grouped = new Set(result.flatMap(book => book.issues
+            .filter(item => item.volume_id === parent.id && item.issue_id).map(item => item.issue_id)));
+        const rows = [...document.querySelectorAll('#issues-list tr[data-id]')];
+        for (const row of rows) row.hidden = grouped.has(Number(row.dataset.id));
+        const remaining = rows.filter(row => !row.hidden).length;
+        document.getElementById('volume-issues').hidden = rows.length > 0 && remaining === 0;
+        el('uncollected').hidden = !result.length || !remaining;
+        const heading = 'TPBs' + (result.length ? ' · ' + result.length : '');
+        if (el('heading').textContent !== heading) el('heading').textContent = heading;
+        const busy = result.some(book => ['queued', 'running'].includes(book.job?.status));
+        el('all').disabled = busy || !result.some(book => book.owned_count === book.issues.length &&
+            !book.missing_extras && book.confidence !== 'estimated' && (!book.build?.verified || book.build.published === false || book.build.recovered.length === book.issues.length));
+        if (busy || activeSearches.size || result.some(b => displayIssues(b).some(i => i.acquisition === 'queued')))
+            scheduleShelf();
+        if (!result.length && !background) message.textContent = 'No TPBs yet.';
+        else if (message.textContent === 'No TPBs yet.') message.textContent = '';
+    }
+
+    el('import-pullbox').onclick = () => run(async () => {
+        message.textContent = 'Looking for existing Pullbox CBZs…';
+        const response = await sendAPI('POST', base + '/import-pullbox', apiKey);
+        const {result} = await response.json();
+        await shelf();
+        message.textContent = result.queued.length + ' Pullbox TPBs queued for verification' +
+            (result.limited ? ' · Scan limit reached' : '') +
+            (result.skipped.length ? ' · ' + result.skipped.map(s => s.file + ': ' + s.reason).join(' · ') : '') +
+            (!result.queued.length && !result.skipped.length ? ' · No new indexed TPBs found' : '');
+    });
 	el('all').onclick = () => run(() => start('/assemble'));
 	el('find-covers').onclick = () => run(async () => {
 		const ids = shelfBooks.filter(book => !book.cover &&
@@ -1023,7 +1190,12 @@ function setupTPBs(parent, apiKey) {
 	// Initial load is part of the main series page, no TPB tab to activate.
 	window.addEventListener('kapowarr:issues-updated', () => {
 		if (pending || !form.hidden || !el('map').hidden) refreshOnRelease = true;
-		else run(shelf);
+		else scheduleShelf(150);
 	});
-	run(shelf);
+	run(async () => {
+		try { await shelf(); }
+		finally {
+			document.getElementById('volume-issues').classList.remove('tpb-initializing');
+		}
+	});
 }

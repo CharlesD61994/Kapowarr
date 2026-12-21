@@ -79,8 +79,11 @@ def smoke(browser, width):
 
         requested_searches = []
         manual_searches = []
+        simulated_job = None
+        polls = 0
 
         def handle(route):
+            nonlocal polls
             req = route.request
             url = urlsplit(req.url)
             if url.hostname != 'fixture.test' or (url.path.endswith('/cover') and '/tpbs/' not in url.path):
@@ -105,6 +108,15 @@ def smoke(browser, width):
                           (image, w, h, (cross_product if isbn == cross_product['isbn'] else product)['source'])):
                 res = client.open(url.path + '?' + url.query, method=req.method,
                                   data=req.post_data, content_type=req.headers.get('content-type'))
+            if simulated_job is not None and url.path == '/api/volumes/1/tpbs' and req.method == 'GET':
+                data = res.json
+                for b in data['result']:
+                    if b['title'] == 'Superman: Example Event':
+                        b['job'] = dict(simulated_job, progress=min(polls, 3))
+                polls += 1
+                route.fulfill(json=data)
+                res.close()
+                return
             route.fulfill(status=res.status_code, body=res.data, content_type=res.content_type)
             res.close()
 
@@ -236,6 +248,22 @@ def smoke(browser, width):
         card.get_by_role('img', name='Crossroads cover').wait_for()
         assert event.locator('img.tpb-thumbnail').get_attribute('src') != old_src
         assert page.eval_on_selector('#tpb-panel', 'p => p.scrollWidth <= p.clientWidth')
+        # Repeated progress updates keep the card and the existing image connected.
+        page.evaluate("""() => {
+            const card = [...document.querySelectorAll('#tpb-books > article')]
+                .find(a => a.textContent.includes('Superman: Example Event'));
+            window.oldCard = card;
+            window.oldThumb = card.querySelector('img.tpb-thumbnail');
+        }""")
+        simulated_job = dict(action='cover', status='running', total=3, checks=[], error=None)
+        page.evaluate("window.dispatchEvent(new Event('kapowarr:issues-updated'))")
+        page.wait_for_function("document.querySelector('.tpb-job-state')?.textContent.includes('2/3')", timeout=8000)
+        assert page.evaluate("oldCard.isConnected && oldThumb.isConnected && oldCard.querySelector('img.tpb-thumbnail') === oldThumb")
+        assert not page.locator('#issues-list tr[data-id="1"]').is_visible()
+        simulated_job = None
+        page.evaluate("window.dispatchEvent(new Event('kapowarr:issues-updated'))")
+        event.get_by_role('link', name='Download TPB').wait_for()
+        assert page.evaluate("oldThumb.isConnected")
         # Test the native search button using exact resolved issue identities only.
         missing = dict(title='Uncollected crossover', issues=[
             {'comicvine_id': 501}, {'comicvine_id': 504}])
@@ -248,13 +276,15 @@ def smoke(browser, width):
         assert crossover.locator('.tpb-cover-slot').is_visible()
         assert crossover.locator('.tpb-cover-slot').bounding_box()['width'] >= 88
         crossover.get_by_role('button', name='Show issues in Uncollected crossover').click()
+        crossover.locator('li').filter(has_text='Action Comics').locator('.tpb-menu summary').click()
         crossover.get_by_role('button', name='Manual search Action Comics (2023) #2').click()
         page.get_by_text('No matching results.', exact=True).wait_for()
         assert manual_searches == ['/api/issues/4/manualsearch']
         page.keyboard.press('Escape')
-        crossover.get_by_role('button', name='Search missing issues').click()
-        page.get_by_text('1 issue search queued', exact=True).wait_for()
-        assert requested_searches == [{'cmd': 'auto_search_issue', 'volume_id': 2, 'issue_id': 4}]
+        crossover.get_by_role('button', name='Search Action Comics (2023) #2', exact=True).click()
+        page.get_by_text('Issue search queued · Action Comics (2023) #2', exact=True).wait_for()
+        assert requested_searches == [{'cmd': 'auto_search_issue', 'volume_id': 2, 'issue_id': 4, 'explicit': True}]
+        expect(crossover.get_by_role('button', name='Search Action Comics (2023) #2', exact=True)).to_be_disabled()
         crossover.get_by_role('button', name='Search missing issues').click()
         page.get_by_text('0 issue searches queued', exact=False).wait_for()
         assert len(requested_searches) == 1
@@ -292,11 +322,10 @@ def smoke(browser, width):
         assert 'Owned' in extra.locator('ol li').nth(1).inner_text()
         page.once('dialog', lambda dialog: dialog.accept('1'))
         extra.get_by_role('button', name='Find issue Action Comics (2022) #2').click()
-        page.get_by_text('No matching results.', exact=True).wait_for()
+        page.get_by_text('Issue search already in progress · confirm the extra issues and reading order.', exact=True).wait_for()
         assert '/volumes/1' in page.url
-        expect(extra.get_by_role('button', name='Manual search Action Comics (2023) #2')).to_be_visible()
-        assert manual_searches[-1] == '/api/issues/4/manualsearch'
-        page.keyboard.press('Escape')
+        expect(extra.get_by_role('button', name='Search Action Comics (2023) #2', exact=True)).to_be_visible()
+        assert len(requested_searches) == 1  # existing native task is not duplicated
         extra.get_by_role('button', name='Review extra issues').click()
         expect(page.locator('#tpb-form')).to_be_visible()
         expect(page.locator('#tpb-order li')).to_have_count(3)

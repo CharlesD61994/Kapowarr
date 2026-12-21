@@ -31,6 +31,10 @@ def png(color):
 class AssemblyTests(LibraryFixture):
     def setUp(self):
         super().setUp()
+        for name in ('publish', 'restore'):
+            mock = patch.object(worker.publication, name)
+            mock.start()
+            self.addCleanup(mock.stop)
         self.pages = [png('red'), png('blue'), png('green')]
         self.xml = b'<ComicInfo><Title>Original</Title></ComicInfo>'
         with ZipFile(self.paths[0], 'w') as z:

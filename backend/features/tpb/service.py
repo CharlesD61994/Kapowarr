@@ -36,8 +36,8 @@ def shelf(db: Cursor, volume_id: int, book_id: Optional[int] = None) -> List[dic
     if not books:
         return []
     tasks, artifacts = jobs(db, books[0]['series_cv']), builds(db, books[0]['series_cv'])
-    selected_covers = {row[0]: dict(width=row[1], height=row[2]) for row in db.execute("""
-        SELECT c.book_id,c.width,c.height FROM tpb_covers c JOIN tpb_books b
+    selected_covers = {row[0]: dict(width=row[1], height=row[2], sha=row[3]) for row in db.execute("""
+        SELECT c.book_id,c.width,c.height,c.sha FROM tpb_covers c JOIN tpb_books b
         ON b.id=c.book_id AND b.revision=c.revision AND b.isbn=c.isbn WHERE b.series_cv=?
     """, (books[0]['series_cv'],))}
     details = {row[0]: json.loads(row[1]) for row in db.execute("""

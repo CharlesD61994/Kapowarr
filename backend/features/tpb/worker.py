@@ -12,7 +12,7 @@ from pathlib import Path
 from threading import Lock, Thread
 from zipfile import BadZipFile
 
-from backend.features.tpb import archive
+from backend.features.tpb import archive, publication
 from backend.features.tpb.books import Conflict, positive, read_books
 from backend.features.tpb.covers import get_cover
 from backend.features.tpb.library import resolve, source_root
@@ -26,7 +26,7 @@ log = logging.getLogger(__name__)
 
 
 def enqueue(db, volume_id, book_id, action):
-    if action not in ('check', 'assemble', 'disassemble') or (
+    if action not in ('check', 'assemble', 'disassemble', 'publish') or (
             book_id is None and action != 'assemble'):
         raise ValueError('Unknown TPB action')
     if book_id is not None:
@@ -49,7 +49,7 @@ def enqueue(db, volume_id, book_id, action):
                 if book_id is not None:
                     raise Conflict('TPB operation already in progress')
                 continue
-            if action == 'disassemble' and not db.execute("""
+            if action in ('disassemble','publish') and not db.execute("""
                 SELECT 1 FROM tpb_builds WHERE book_id=? AND revision=?
             """, (key, rev)).fetchone():
                 raise Conflict('No verified assembly to restore')
@@ -61,7 +61,7 @@ def enqueue(db, volume_id, book_id, action):
                     reason = 'Review and confirm every extra issue and its reading order before assembly'
                 elif meta.get('confidence') == 'estimated':
                     reason = 'Review estimated boundaries before assembly'
-                elif built.get('verified') and len(built['recovered']) != len(book['issues']):
+                elif built.get('verified') and built.get('published') and len(built['recovered']) != len(book['issues']):
                     reason = 'Already assembled'
                 elif not all(v['owned'] for v in resolve(db, book['issues']).values()):
                     reason = 'Missing local issues'
@@ -194,7 +194,7 @@ def _select_sources(db, root, ids, progress):
             selected.append(source)
             result.update(usable=True, reason='Indexed pages' if source.indexed else 'Individual ' + source.path.suffix.lstrip('.').upper())
             if item['issue_id'] is None:
-                refs.append(source.entries[cv]['kapowarr'])
+                refs.append(_source_ref(source, cv, item))
             else:
                 refs.append(dict(comicvine_id=cv, issue_id=item['issue_id'],
                                  series_id=item['volume_id'], number=item['number'],
@@ -212,6 +212,18 @@ def _select_sources(db, root, ids, progress):
                 check.update(usable=False, reason='Same unindexed file for several issues')
         seen[identity] = result
     return selected, refs, checks
+
+
+def _source_ref(source, cv, item):
+    # Pullbox's native database IDs are unrelated to Kapowarr's IDs.
+    # Rebuild from stable ComicVine identity plus the current local metadata.
+    entry = source.entries[cv]
+    native = entry.get('kapowarr') or {}
+    ref = entry['ref']
+    return dict(comicvine_id=cv, issue_id=item.get('issue_id'),
+                series_id=item.get('volume_id'), number=item.get('number') or ref.get('number') or str(cv),
+                series_name=item.get('series_name') or ref.get('series_name') or native.get('series_name') or 'ComicVine',
+                year=item.get('year') or native.get('year'), kind=item.get('kind') or native.get('kind') or 'issue')
 
 
 def _register(db, job, source, ids):
@@ -257,7 +269,8 @@ def _update_cover(db, job, root, series, book, ids, progress):
     if list(previous.entries) != ids:
         raise ValueError('Existing archive does not match the current boundaries')
     book = dict(book, isbn=candidate['isbn'])
-    refs = [previous.entries[cv]['kapowarr'] for cv in ids]
+    items = resolve(db, ids)
+    refs = [_source_ref(previous, cv, items[cv]) for cv in ids]
     sha = archive.assemble(root, series, book, [previous] * len(ids), refs, progress,
                            lambda _sha: None, candidate['data'])
     source = archive.inspect_source(archive_path(root, sha), root, expected=sha)
@@ -278,7 +291,7 @@ def _update_cover(db, job, root, series, book, ids, progress):
                     candidate['height'], candidate['source']))
         _register(db, dict(book_id=key, revision=rev+1), source, ids)
         db.execute('DELETE FROM tpb_cover_updates WHERE book_id=?', (key,))
-        db.execute("""UPDATE tpb_jobs SET revision=?,status='done',progress=total,staged=NULL
+        db.execute("""UPDATE tpb_jobs SET revision=?,status='running',progress=total,staged=NULL
                       WHERE book_id=? AND revision=? AND action='cover' AND status='running'""",
                    (rev+1, key, rev))
         if db.rowcount != 1:
@@ -334,8 +347,17 @@ def _execute(db, job):
         for path in root.glob('.kapowarr-tpb-*.partial'):
             if re.fullmatch(r'\.kapowarr-tpb-[0-9a-f]{32}\.partial', path.name) and not path.is_symlink():
                 path.unlink()
+    if action == 'import':
+        from backend.features.tpb.migration import adopt
+        adopt(db, job, book, root, progress)
+        return
     if action == 'cover':
-        _update_cover(db, job, root, row[1], book, ids, progress)
+        if db.execute('SELECT 1 FROM tpb_cover_updates WHERE book_id=?', (key,)).fetchone():
+            _update_cover(db, job, root, row[1], book, ids, progress)
+        current = db.execute('SELECT revision FROM tpb_books WHERE id=?', (key,)).fetchone()[0]
+        new_sha = db.execute('SELECT sha FROM tpb_builds WHERE book_id=? AND revision=?', (key,current)).fetchone()[0]
+        source = archive.inspect_source(archive_path(root,new_sha), root, expected=new_sha)
+        publication.publish(db, book, source, root)
         return
     build = db.execute('SELECT sha,stamp FROM tpb_builds WHERE book_id=? AND revision=?',
                        (key, rev)).fetchone()
@@ -365,6 +387,11 @@ def _execute(db, job):
     except (OSError, ValueError, BadZipFile) as exc:
         raise ValueError('Archive missing or damaged. Original files and existing archive were preserved.') from exc
     _register(db, job, source, ids)
+    if action in ('assemble', 'publish'):
+        if action == 'publish' and build and db.execute(
+                "SELECT recovered FROM tpb_builds WHERE book_id=? AND revision=?", (key, rev)).fetchone()[0] != '{}':
+            raise ValueError('Reassemble the disassembled TPB first')
+        publication.publish(db, book, source, root)
     if action == 'assemble' and build:
         db.execute("UPDATE tpb_builds SET recovered='{}' WHERE book_id=? AND revision=?", (key, rev))
     if action == 'disassemble':
@@ -373,6 +400,7 @@ def _execute(db, job):
             restored_sha = archive.recover_issue(root, source, cv)
             recovered[cv] = dict(sha=restored_sha, stamp=archive.stamp(archive_path(root, sha, cv)))
             progress(index)
+        publication.restore(db, book, source, root, recovered)
         db.execute('UPDATE tpb_builds SET recovered=? WHERE book_id=? AND revision=?',
                    (json.dumps(recovered), key, rev))
 

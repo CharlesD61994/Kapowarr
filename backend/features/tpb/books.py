@@ -66,6 +66,26 @@ CREATE TABLE IF NOT EXISTS tpb_cover_updates (
     height INTEGER NOT NULL,
     source TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS tpb_imports (
+    book_id INTEGER PRIMARY KEY REFERENCES tpb_books(id) ON DELETE CASCADE,
+    revision INTEGER NOT NULL,
+    path TEXT NOT NULL,
+    stamp TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS tpb_publications (
+    book_id INTEGER PRIMARY KEY,
+    path TEXT NOT NULL UNIQUE,
+    sha TEXT NOT NULL,
+    stamp TEXT NOT NULL,
+    active INTEGER NOT NULL DEFAULT 1
+);
+CREATE TABLE IF NOT EXISTS tpb_originals (
+    book_id INTEGER NOT NULL,
+    path TEXT NOT NULL,
+    issue_cv INTEGER NOT NULL,
+    sha TEXT NOT NULL,
+    PRIMARY KEY(book_id,path)
+);
 CREATE TABLE IF NOT EXISTS tpb_builds (
     book_id INTEGER NOT NULL,
     revision INTEGER NOT NULL,

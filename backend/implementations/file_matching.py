@@ -110,7 +110,20 @@ def scan_files(
         folder=volume_data.folder,
         ext=FileConstants.SCANNABLE_EXTENSIONS
     )
+    # Registered TPBs have an exact index, not a filename-derived issue range.
+    from backend.features.tpb.publication import managed_paths, native_bindings
+    managed = managed_paths(cursor)
+    for path, issue_ids in native_bindings(cursor, volume_id).items():
+        if path not in current_issue_files:
+            current_issue_files[path] = FilesDB.add_file(path)
+        fid = current_issue_files[path]
+        manually_matched_files_found.add(fid)
+        manually_matched_files.pop(path, None)
+        new_issue_bindings.update((fid, issue_id) for issue_id in issue_ids)
+
     for file in filtered_iter(folder_contents, set(filepath_filter)):
+        if file in managed:
+            continue
         if file in manually_matched_files:
             # File already manually matched to issue(s)
             manually_matched_files_found.add(
@@ -514,3 +527,4 @@ def set_file_matching(volume_id: int, matches: List[FileMatch]) -> None:
     scan_files(volume_id, update_websocket=True)
 
     return
+

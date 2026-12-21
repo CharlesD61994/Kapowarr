@@ -2,12 +2,12 @@
 {% from "base.html" import icon_button, window, loading_window %}
 {% block title %}Volume{% endblock %}
 {% block css %}
-	<link rel="stylesheet" href="{{ url_for('static', filename='css/tpb.css') }}">
 	<link rel="stylesheet" href="{{ url_for('static', filename='css/window.css') }}">
 	<link rel="stylesheet" href="{{ url_for('static', filename='css/view_volume.css') }}">
+	<link rel="stylesheet" href="{{ url_for('static', filename='css/tpb.css', v='stable-shelf-1') }}">
 {% endblock %}
 {% block js %}
-	<script src="{{ url_for('static', filename='js/tpb.js') }}" defer></script>
+	<script src="{{ url_for('static', filename='js/tpb.js', v='stable-shelf-1') }}" defer></script>
 	<script src="{{ url_for('static', filename='js/window.js') }}" defer></script>
 	<script src="{{ url_for('static', filename='js/view_volume.js') }}" defer></script>
 {% endblock %}
@@ -435,7 +435,7 @@
 			</div>
 			{% include "tpb.html" %}
 			<h2 id="tpb-uncollected" hidden>Uncollected issues</h2>
-			<div class="issues-table-container icon-text-color" id="volume-issues">
+			<div class="issues-table-container icon-text-color tpb-initializing" id="volume-issues">
 				<table class="issues-table" aria-label="Issue list">
 					<thead>
 						<tr>

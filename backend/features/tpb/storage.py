@@ -119,6 +119,20 @@ def builds(db, series_cv):
                 recovered=[int(cv) for cv, info in json.loads(row['recovered']).items()
                            if unchanged(archive_path(root, sha, cv), info['stamp'], info['sha'])])
             build = result[row['book_id']]
+            publication = db.execute('SELECT * FROM tpb_publications WHERE book_id=? AND active=1',
+                                     (row['book_id'],)).fetchone()
+            build['published'] = bool(publication and publication['sha'] == sha and
+                                      unchanged(Path(publication['path']), json.loads(publication['stamp']), sha))
+            if build['published']:
+                build['retained'] = sum(Path(r[0]).is_file() for r in db.execute(
+                    '''SELECT DISTINCT f.filepath FROM tpb_members m
+                       JOIN tpb_books b ON b.id=m.book_id
+                       JOIN issues i ON i.comicvine_id=m.issue_cv
+                       JOIN volumes v ON v.id=i.volume_id AND v.comicvine_id=b.series_cv
+                       JOIN issues_files l ON l.issue_id=i.id JOIN files f ON f.id=l.file_id
+                       WHERE m.book_id=? AND NOT EXISTS
+                           (SELECT 1 FROM tpb_publications p WHERE p.path=f.filepath)''',
+                    (row['book_id'],)).fetchall())
             if not build['verified']:
                 path = archive_path(root, sha)
                 build['problem'] = ('Archive missing' if not path.exists() and not path.is_symlink()

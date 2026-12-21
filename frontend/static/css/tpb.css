@@ -362,3 +362,17 @@
 #tpb-panel .tpb-catalog-candidate select { width: 100%; min-width: 0; }
 #tpb-panel .tpb-catalog-candidate button { margin: .3rem .3rem .15rem 0; }
 #tpb-panel #tpb-scan-status { margin-block: .6rem; }
+
+/* A single scrolling content surface; avoid flex redistribution and Safari's
+   backdrop-filter compositor repainting the entire shelf on every job tick. */
+#volume-content { background-color: var(--background-color); }
+#volume-content > .volume-mobile-description-container {
+    flex: 0 0 auto;
+    background-color: var(--volume-info-background-color);
+    backdrop-filter: none;
+}
+#volume-content > #tpb-panel, #volume-content > #volume-issues,
+#volume-content > #tpb-uncollected { flex: 0 0 auto; }
+#volume-issues.tpb-initializing { display: none !important; }
+#tpb-panel .tpb-collected .tpb-menu-content { min-width: 11rem; }
+#tpb-status:empty { display: none; }

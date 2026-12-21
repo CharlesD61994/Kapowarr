@@ -4,7 +4,7 @@ from io import BytesIO
 
 from flask import request, send_file
 
-from backend.features.tpb import catalog, covers, discovery
+from backend.features.tpb import catalog, covers, discovery, migration
 from backend.base.definitions import KapowarrException
 
 from backend.features.tpb.books import Conflict
@@ -19,12 +19,13 @@ def register_tpb(api, auth, return_api):
     base = '/volumes/<int:volume_id>/tpbs'
 
     @api.route(base + '/discovery', methods=['GET', 'POST'], defaults={'action': 'discovery'})
+    @api.route(base + '/import-pullbox', methods=['POST'], defaults={'action': 'import-pullbox'})
     @api.route(base + '/isbn', methods=['POST'], defaults={'action': 'isbn'})
     @api.route(base + '/<int:book_id>/resolve-extra', methods=['POST'], defaults={'action': 'resolve-extra'})
     @api.route(base + '/<int:book_id>/cover', methods=['GET', 'POST', 'PUT'], defaults={'action': 'cover'})
     @api.route(base + '/jobs', methods=['GET'], defaults={'action': 'jobs'})
     @api.route(base + '/assemble', methods=['POST'], defaults={'action': 'assemble'})
-    @api.route(base + '/<int:book_id>/<any(check,assemble,disassemble):action>', methods=['POST'])
+    @api.route(base + '/<int:book_id>/<any(check,assemble,disassemble,publish):action>', methods=['POST'])
     @api.route(base + '/<int:book_id>/archive', methods=['GET'], defaults={'action': 'file'})
     @api.route(base + '/<int:book_id>/archive/<int:cv>', methods=['GET'], defaults={'action': 'file'})
     @api.route(base + '/boundaries', methods=['GET', 'POST', 'PUT'],
@@ -42,6 +43,8 @@ def register_tpb(api, auth, return_api):
                 return return_api(discovery.advance(db, volume_id, request.get_json(silent=True)))
             if action == 'resolve-extra':
                 return return_api(resolve_extra(db, volume_id, book_id, request.get_json(silent=True)))
+            if action == 'import-pullbox':
+                return return_api(migration.enqueue_import(db, volume_id), code=202)
             if action == 'isbn':
                 data = request.get_json(silent=True)
                 if not isinstance(data, dict) or set(data) != {'isbn'}:

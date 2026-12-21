@@ -740,6 +740,14 @@ def preview_mass_rename(
         # Rename for issue
         files = volume.get_issue(issue_id).get_files()
 
+    from backend.features.tpb.publication import managed_paths
+    from backend.internals.db import get_db
+    managed = managed_paths(get_db())
+    if any(f['filepath'] in managed for f in files):
+        # Do not relocate the registered collection or its parent directory.
+        volume_folder = volume_data.folder
+        files = [f for f in files if f['filepath'] not in managed]
+
     if not files and volume_folder == volume_data.folder:
         return {}, None
 
@@ -901,3 +909,4 @@ def mass_rename(
         volume_id, f"issue {issue_id}" if issue_id else ""
     )
     return list(all_namings.values())
+

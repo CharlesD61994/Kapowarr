@@ -480,7 +480,7 @@ class AutoSearchIssue(DownloadTask):
     def issue_id(self) -> int:
         return self._issue_id
 
-    def __init__(self, volume_id: int, issue_id: int) -> None:
+    def __init__(self, volume_id: int, issue_id: int, explicit: bool = False) -> None:
         """Create the task
 
         Args:
@@ -489,6 +489,7 @@ class AutoSearchIssue(DownloadTask):
         """
         self._volume_id = volume_id
         self._issue_id = issue_id
+        self._explicit = explicit
         return
 
     def run(self):
@@ -499,7 +500,7 @@ class AutoSearchIssue(DownloadTask):
         WebSocket().emit(TaskStatusEvent(self.message))
 
         # Get search results and download them
-        results = auto_search(self._volume_id, self._issue_id)
+        results = auto_search(self._volume_id, self._issue_id, explicit=self._explicit)
         downloads: List[Tuple[str, int, int, Union[int, None]]] = [
             (result['link'], result["indexer_id"], self._volume_id, self._issue_id)
             for result in results
@@ -891,3 +892,4 @@ class RssSync(DownloadTask):
             for download in downloads
         ]
         return downloads
+

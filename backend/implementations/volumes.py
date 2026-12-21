@@ -693,6 +693,11 @@ class Volume:
         if volume_data.root_folder == new_root_folder_id:
             return
 
+        from backend.features.tpb.publication import managed_paths
+        if any(f['filepath'] in managed_paths(get_db()) for f in self.get_all_files()):
+            from backend.base.custom_exceptions import InvalidKeyValue
+            raise InvalidKeyValue('volume', 'Disassemble its TPBs before moving or deleting the series')
+
         root_folders = RootFolders()
         current_root_folder = root_folders[volume_data.root_folder]
         new_root_folder = root_folders[new_root_folder_id]
@@ -767,6 +772,11 @@ class Volume:
 
         if current_volume_folder == new_volume_folder:
             return
+
+        from backend.features.tpb.publication import managed_paths
+        if any(f['filepath'] in managed_paths(get_db()) for f in self.get_all_files()):
+            from backend.base.custom_exceptions import InvalidKeyValue
+            raise InvalidKeyValue('volume', 'Disassemble its TPBs before moving or deleting the series')
 
         LOGGER.info(
             "Changing volume folder of volume %d from %s to %s",
@@ -851,6 +861,11 @@ class Volume:
         # Check if nothing is downloading for the volume
         if DownloadHandler().download_for_volume_queued(self.id):
             raise VolumeDownloadedFor(self.id)
+
+        from backend.features.tpb.publication import managed_paths
+        if any(f['filepath'] in managed_paths(get_db()) for f in self.get_all_files()):
+            from backend.base.custom_exceptions import InvalidKeyValue
+            raise InvalidKeyValue('volume', 'Disassemble its TPBs before moving or deleting the series')
 
         volume_data = self.get_data()
         if delete_folder and exists(volume_data.folder):
@@ -1632,6 +1647,11 @@ def delete_issue_file(file_id: int) -> None:
         file_id (int): The ID of the file to delete.
     """
     file_data = FilesDB.fetch(file_id=file_id)[0]
+    from backend.features.tpb.publication import managed_paths
+    if file_data['filepath'] in managed_paths(get_db()):
+        # The TPB workflow restores originals before removing the collection.
+        from backend.base.custom_exceptions import InvalidKeyValue
+        raise InvalidKeyValue('file_id', file_id)
     volume_id = FilesDB.volume_of_file(file_data["filepath"])
     unmonitor_deleted_issues = Settings().sv.unmonitor_deleted_issues and volume_id
 

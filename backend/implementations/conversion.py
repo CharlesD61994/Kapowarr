@@ -43,8 +43,11 @@ def _get_convertable_files(
     else:
         file_list = Volume(volume_id).get_all_files()
 
+    from backend.features.tpb.publication import managed_paths
+    from backend.internals.db import get_db
+    managed = managed_paths(get_db())
     for file in sorted(filtered_iter(
-        (f["filepath"] for f in file_list),
+        (f["filepath"] for f in file_list if f["filepath"] not in managed),
         set(filepath_filter)
     )):
         conversion_proposal = ConvertersManager.select_converter(file)
@@ -173,3 +176,4 @@ def mass_convert(
         mass_process_files(volume_id)
 
     return result
+

@@ -377,6 +377,17 @@ def api_tasks():
                 raise InvalidKeyValue('allow_skipping', allow_skipping)
             kwargs['allow_skipping'] = allow_skipping
 
+        if TaskClass.action == 'auto_search_issue':
+            explicit = data.get('explicit', False)
+            if not isinstance(explicit, bool):
+                raise InvalidKeyValue('explicit', explicit)
+            kwargs['explicit'] = explicit
+            for task in task_handler.get_all():
+                if (task['action'] == 'auto_search_issue'
+                        and task['volume_id'] == kwargs['volume_id']
+                        and task['issue_id'] == kwargs['issue_id']):
+                    return return_api({'id': task['id']}, code=201)
+
         task_instance = TaskClass(**kwargs)
         result = task_handler.add(task_instance)
         return return_api({'id': result}, code=201)
@@ -1697,3 +1708,4 @@ def api_files(f_id: int):
     elif request.method == 'DELETE':
         delete_issue_file(f_id)
         return return_api({})
+

@@ -428,7 +428,8 @@ def choose_downloads(
 
 def auto_search(
     volume_id: int,
-    issue_id: Union[int, None] = None
+    issue_id: Union[int, None] = None,
+    *, explicit: bool = False
 ) -> List[MatchedSearchResultData]:
     """Search for a volume or issue and automatically choose a result.
 
@@ -453,8 +454,8 @@ def auto_search(
     )
 
     searchable_issues: List[Tuple[int, float]] = []
-    if not volume_data.monitored:
-        # Volume is unmonitored so don't auto search
+    if not volume_data.monitored and not (explicit and issue_id is not None):
+        # Scheduled volume searches respect monitoring.
         pass
 
     elif issue_id is None:
@@ -466,8 +467,15 @@ def auto_search(
         # Auto search issue
         issue = volume.get_issue(issue_id)
         issue_data = issue.get_data()
-        if issue_data.monitored and not issue.get_files():
-            # Issue is open
+        if explicit:
+            # Respect real local ownership and an active download, even when
+            # the request comes from a non-monitored TPB dependency.
+            from backend.features.tpb.library import resolve
+            from backend.internals.db import get_db
+            item = resolve(get_db(), [issue_data.comicvine_id])[issue_data.comicvine_id]
+            if not item['owned'] and item['acquisition'] == 'none':
+                searchable_issues = [(issue_id, issue_data.calculated_issue_number)]
+        elif issue_data.monitored and not issue.get_files():
             searchable_issues = [(issue_id, issue_data.calculated_issue_number)]
 
     if not searchable_issues:
@@ -505,3 +513,4 @@ def auto_search(
 
     LOGGER.debug('Auto search results: %s', chosen_downloads)
     return chosen_downloads
+
