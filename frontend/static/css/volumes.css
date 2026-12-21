@@ -352,12 +352,24 @@ main:has(#massedit-toggle:checked) #lib-stats {
 	}
 }
 
-@media (max-width: 442px) {
+/* Keep poster cards at half width on phones, including the last odd card. */
+@media (max-width: 600px) {
 	#library-container {
 		padding: 1rem;
 	}
 
 	#list-library {
+		display: grid;
+		grid-template-columns: repeat(2, minmax(0, 1fr));
 		gap: .75rem;
+	}
+
+	#list-library > .list-entry {
+		width: 100%;
+		min-width: 0;
+	}
+
+	#list-library > .space-taker {
+		display: none;
 	}
 }
