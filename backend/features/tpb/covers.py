@@ -18,7 +18,7 @@ from PIL import Image, ImageOps
 
 from backend.features.tpb import catalog
 from backend.features.tpb.books import Conflict, positive
-from backend.features.tpb.storage import archive_path, db_path, private_root, unchanged
+from backend.features.tpb.storage import archive_path, db_path, private_root, unchanged, locate
 from backend.features.tpb.service import _series
 
 LIMIT = 8 * 1024**2
@@ -371,7 +371,7 @@ def select(db, volume_id, book_id, body):
             # Preserve current assembled revision and cover until a worker commits
             # a new validated CBZ. A genuinely damaged archive must be repaired first.
             root = private_root(db)
-            if not unchanged(archive_path(root, build['sha']), json.loads(build['stamp']), build['sha']):
+            if not unchanged(locate(db, build['sha'], root), json.loads(build['stamp']), build['sha']):
                 raise Conflict('Repair the missing or changed archive before replacing its cover')
             db.execute("""INSERT OR REPLACE INTO tpb_cover_updates
                           (book_id,revision,isbn,sha,width,height,source) VALUES (?,?,?,?,?,?,?)""",

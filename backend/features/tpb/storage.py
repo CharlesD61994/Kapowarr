@@ -1,4 +1,4 @@
-"""Only registered, unchanged private TPBs can be reused as issue sources."""
+"""Locate verified library TPBs and legacy private artifacts."""
 
 from collections import OrderedDict
 import json
@@ -66,6 +66,21 @@ def unchanged(path, version, sha):
         return False
 
 
+def locate(db, sha, root=None):
+    root = root or private_root(db)
+    rows = db.execute('SELECT path,stamp FROM tpb_publications WHERE sha=? AND active=1', (sha,)).fetchall()
+    for row in rows:
+        path = Path(row[0])
+        if unchanged(path, json.loads(row[1]), sha):
+            return path
+    legacy = archive_path(root, sha)
+    return legacy if legacy.exists() or not rows else Path(rows[0][0])
+
+
+def recovered_path(root, sha, cv, info):
+    return Path(info['path']) if info.get('path') else archive_path(root, sha, cv)
+
+
 def memberships(db, ids):
     """A stored definition alone is never proof of ownership (Pullbox ownership.py)."""
     found, checked = {}, {}
@@ -85,7 +100,7 @@ def memberships(db, ids):
                 return {}
         for cv, key, sha, version in rows:
             if sha not in checked:
-                checked[sha] = unchanged(archive_path(root, sha), json.loads(version), sha)
+                checked[sha] = unchanged(locate(db, sha, root), json.loads(version), sha)
             if checked[sha]:
                 found.setdefault(cv, {})[sha] = key
     return found
@@ -115,26 +130,28 @@ def builds(db, series_cv):
         for row in rows:
             sha = row['sha']
             result[row['book_id']] = dict(
-                sha256=sha, verified=unchanged(archive_path(root, sha), json.loads(row['stamp']), sha),
+                sha256=sha, verified=unchanged(locate(db, sha, root), json.loads(row['stamp']), sha),
                 recovered=[int(cv) for cv, info in json.loads(row['recovered']).items()
-                           if unchanged(archive_path(root, sha, cv), info['stamp'], info['sha'])])
+                           if unchanged(recovered_path(root, sha, cv, info), info['stamp'], info['sha'])])
             build = result[row['book_id']]
             publication = db.execute('SELECT * FROM tpb_publications WHERE book_id=? AND active=1',
                                      (row['book_id'],)).fetchone()
             build['published'] = bool(publication and publication['sha'] == sha and
                                       unchanged(Path(publication['path']), json.loads(publication['stamp']), sha))
             if build['published']:
+                build['needs_finalization'] = archive_path(root, sha).exists() or bool(db.execute(
+                    'SELECT 1 FROM tpb_originals WHERE book_id=?', (row['book_id'],)).fetchone())
                 build['retained'] = sum(Path(r[0]).is_file() for r in db.execute(
                     '''SELECT DISTINCT f.filepath FROM tpb_members m
                        JOIN tpb_books b ON b.id=m.book_id
                        JOIN issues i ON i.comicvine_id=m.issue_cv
-                       JOIN volumes v ON v.id=i.volume_id AND v.comicvine_id=b.series_cv
+                       JOIN volumes v ON v.id=i.volume_id
                        JOIN issues_files l ON l.issue_id=i.id JOIN files f ON f.id=l.file_id
                        WHERE m.book_id=? AND NOT EXISTS
                            (SELECT 1 FROM tpb_publications p WHERE p.path=f.filepath)''',
                     (row['book_id'],)).fetchall())
             if not build['verified']:
-                path = archive_path(root, sha)
+                path = locate(db, sha, root)
                 build['problem'] = ('Archive missing' if not path.exists() and not path.is_symlink()
                                     else 'Archive checksum changed or file is unsafe')
     return result

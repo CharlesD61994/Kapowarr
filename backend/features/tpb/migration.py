@@ -7,7 +7,6 @@ Local Pullbox database IDs are NOT Kapowarr IDs.
 import hashlib
 import json
 import os
-import shutil
 import xml.etree.ElementTree as ET
 from pathlib import Path
 from zipfile import BadZipFile, ZipFile
@@ -155,7 +154,7 @@ def enqueue_import(db, volume_id):
 
 
 def adopt(db, job, book, root, progress):
-    """Run in the existing single-writer worker. Copy exactly; never delete."""
+    """Adopt the verified existing library archive directly, without a clone."""
     from backend.features.tpb.worker import _register
     key, rev = job['book_id'], job['revision']
     record = db.execute('SELECT * FROM tpb_imports WHERE book_id=? AND revision=?',
@@ -173,18 +172,7 @@ def adopt(db, job, book, root, progress):
     ids = book['issues']
     if list(original.entries) != ids or original.version != version:
         raise ValueError('Index differs from the saved reading order')
-    # Keep the original archive verbatim, including its optional cover and XML.
-    with archive.temporary(root) as (partial, target):
-        with archive._open_library_file(path, library) as source:
-            shutil.copyfileobj(source, target, length=1024*1024)
-        target.flush()
-        os.fsync(target.fileno())
-        target.close()
-        with partial.open('rb') as handle:
-            if archive.checksum(handle) != original.sha:
-                raise ValueError('Pullbox archive changed while copying')
-        archive.install(partial, archive_path(root, original.sha), original.sha)
-    source = archive.inspect_source(archive_path(root, original.sha), root, expected=original.sha)
+    source = original
     # Optional thumbnail from the explicitly indexed cover. Do not change pages.
     cover = None
     with ZipFile(source.path) as z:

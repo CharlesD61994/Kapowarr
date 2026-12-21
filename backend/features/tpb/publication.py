@@ -1,13 +1,14 @@
 """Journaled, reversible publication of verified TPBs into the comic library.
 
-Private originals are kept byte-for-byte outside every library root. Only an
-exact, individually associated source proven by the index may be retired.
+The verified library CBZ is the sole retained archive. The embedded index
+contains all pages and original issue metadata needed for reconstruction.
 """
 import json
 import os
 import re
 import shutil
 from pathlib import Path
+from zipfile import BadZipFile
 
 from backend.features.tpb import archive
 from backend.features.tpb.storage import archive_path, unchanged
@@ -87,168 +88,210 @@ def _name(book):
     return f"{prefix} - {title} [K{book['id']}].cbz"
 
 
-def publish(db, book, source, private, adopted=None):
-    key = book['id']
-    volume = db.execute('SELECT id FROM volumes WHERE comicvine_id=?', (book['series_cv'],)).fetchone()
+def _equivalent(a, b):
+    """Exact page sequence and ComicInfo, independent of ZIP compression."""
+    return (a.get('comicinfo') == b.get('comicinfo')
+            and [p['sha256'] for p in a['pages']] == [p['sha256'] for p in b['pages']])
+
+
+def _individual(path, root, cv, entry):
+    try:
+        current = archive.inspect_source(path, root, cv=cv)
+        if not current.indexed and _equivalent(current.entries[cv], entry):
+            return current
+    except (OSError, ValueError, RuntimeError, BadZipFile):
+        pass
+    return None
+
+
+def _root_for_book(db, book):
+    volume = db.execute('SELECT id FROM volumes WHERE comicvine_id=?',
+                        (book['series_cv'],)).fetchone()
     if not volume:
         raise ValueError('Parent series missing')
-    folder, library = _folder(db, volume[0])
+    return _folder(db, volume[0])
+
+
+def publish(db, book, source, private, adopted=None):
+    key = book['id']
+    folder, library = _root_for_book(db, book)
     row = _manifest(db, key)
     if row:
         path = Path(row['path'])
-        path.relative_to(library)
     elif adopted:
         path = Path(adopted)
-        path.relative_to(library)
     else:
         path = folder / _name(book)
-    # A prior publication may be intentionally disassembled (active=0).
-    # Reuse the same path, but never overwrite unrelated data.
+    path.relative_to(library)
     if row and row['sha'] != source.sha and path.exists() and not _same(path, library, source.sha):
         if not _same(path, library, row['sha']):
             raise ValueError('Published TPB changed; preserved')
-        old = archive_path(private, row['sha'])
-        if not _same(old, private, row['sha']):
-            raise ValueError('Old private backup is missing; preserved published TPB')
-        # Prepare verified replacement beside destination, atomically swap
-        # only the known previous edition, then keep the old private version.
+        before = archive.stamp(path)
         with archive.temporary(path.parent) as (partial, out):
-            with archive._open_library_file(source.path, private) as handle:
+            with archive._open_library_file(source.path, source.root) as handle:
                 shutil.copyfileobj(handle, out, 1024**2)
             out.flush()
             os.fsync(out.fileno())
             out.close()
-            if not _same(partial, library, source.sha) or not _same(path, library, row['sha']):
+            if (not _same(partial, library, source.sha) or not _same(path, library, row['sha'])
+                    or archive.stamp(path) != before):
                 raise ValueError('Cover publication changed during replacement')
             os.replace(partial, path)
             archive.fsync_directory(path.parent)
     else:
-        _copy(source.path, private, path, library, source.sha)
-    version = archive.stamp(path)
+        _copy(source.path, source.root, path, library, source.sha)
+    # Re-open the actual library file; verify every indexed page before
+    # retiring anything. The archive, not a private clone, is authoritative.
+    final = archive.inspect_source(path, library, expected=source.sha)
+    if not final.indexed or list(final.entries) != book['issues']:
+        raise ValueError('Published TPB has the wrong members')
     db.execute("""INSERT INTO tpb_publications(book_id,path,sha,stamp,active)
                   VALUES (?,?,?,?,1) ON CONFLICT(book_id) DO UPDATE SET
                   path=excluded.path,sha=excluded.sha,stamp=excluded.stamp,active=1""",
-               (key, str(path), source.sha, json.dumps(version)))
+               (key, str(path), final.sha, json.dumps(final.version)))
     fid = _bind(db, path, book['issues'])
     db.connection.commit()
 
-    # Archive exact originals from the parent series only. Cross-series
-    # originals remain in their own shelves; do not remove a shared archive.
-    backup_dir = private / 'originals'
-    backup_dir.mkdir(mode=0o700, exist_ok=True)
-    if backup_dir.resolve(strict=True) != backup_dir:
-        raise ValueError('Unsafe originals storage')
+    # All series participate, but never remove shared/unverified files or
+    # alternate editions. Re-check both archive and native associations.
     for cv in book['issues']:
-        entry = source.entries[cv]
-        candidates = db.execute("""SELECT f.id,f.filepath,i.id,m.forced
+        entry = final.entries[cv]
+        candidates = db.execute("""SELECT f.id,f.filepath,i.id,i.volume_id
              FROM issues i JOIN issues_files m ON i.id=m.issue_id
              JOIN files f ON f.id=m.file_id
-             WHERE i.comicvine_id=? AND i.volume_id=? AND f.id<>?
+             WHERE i.comicvine_id=? AND f.id<>?
                AND NOT EXISTS(SELECT 1 FROM volume_files vf WHERE vf.file_id=f.id)
                AND NOT EXISTS(SELECT 1 FROM issues_files other
                               WHERE other.file_id=f.id AND other.issue_id<>i.id)
                AND NOT EXISTS(SELECT 1 FROM tpb_publications p WHERE p.path=f.filepath)
-             """, (cv, volume[0], fid)).fetchall()
-        for file_id, filename, issue_id, forced in candidates:
+             """, (cv, fid)).fetchall()
+        for file_id, filename, issue_id, volume_id in candidates:
             original = Path(filename)
             try:
-                original.relative_to(folder)
-            except ValueError:
+                own_folder, own_root = _folder(db, volume_id)
+                original.relative_to(own_folder)
+            except (OSError, ValueError):
                 continue
-            if not original.exists() or original.is_symlink():
+            current = _individual(original, own_root, cv, entry)
+            if current is None:
                 continue
-            recorded = db.execute('SELECT sha FROM tpb_originals WHERE book_id=? AND path=?',
-                                  (key, filename)).fetchone()
-            expected = entry.get('source_sha256')
-            # A CBZ restored from an imported TPB can have different container
-            # bytes; its exact digest was journaled when restored.
-            if recorded and recorded[0] != expected:
-                try:
-                    current = archive.inspect_source(original, library, cv=cv, expected=recorded[0])
-                except (OSError, ValueError, RuntimeError):
-                    continue
-                if ([p['sha256'] for p in current.entries[cv]['pages']] !=
-                        [p['sha256'] for p in entry['pages']]):
-                    continue
-                expected = recorded[0]
-            if not isinstance(expected, str) or not re.fullmatch('[0-9a-f]{64}', expected):
+            if not unchanged(path, final.version, final.sha):
+                raise ValueError('Published archive changed; remaining sources preserved')
+            links = db.execute('SELECT issue_id FROM issues_files WHERE file_id=?',
+                               (file_id,)).fetchall()
+            if ([r[0] for r in links] != [issue_id]
+                    or db.execute('SELECT 1 FROM volume_files WHERE file_id=?', (file_id,)).fetchone()):
                 continue
-            if not _same(original, library, expected):
-                continue
-            backup = backup_dir / expected
-            _copy(original, library, backup, private, expected)
-            db.execute("""INSERT OR IGNORE INTO tpb_originals(book_id,path,issue_cv,sha)
-                          VALUES (?,?,?,?)""", (key, filename, cv, expected))
-            db.connection.commit()
-            # Recheck linkage after the copy and journal commit.
-            associations = db.execute('SELECT issue_id FROM issues_files WHERE file_id=?',
-                                      (file_id,)).fetchall()
-            if [r[0] for r in associations] != [issue_id]:
-                continue
-            _remove(original, library, expected)
+            _remove(original, own_root, current.sha)
             db.execute('DELETE FROM issues_files WHERE file_id=? AND issue_id=?', (file_id, issue_id))
             db.execute("""DELETE FROM files WHERE id=? AND NOT EXISTS
                           (SELECT 1 FROM issues_files WHERE file_id=?) AND NOT EXISTS
                           (SELECT 1 FROM volume_files WHERE file_id=?)""", (file_id, file_id, file_id))
             db.connection.commit()
+    if not unchanged(path, final.version, final.sha):
+        raise ValueError('Published archive changed; staging preserved')
+    # Older builds stored private originals. Only remove a journaled backup
+    # when the surviving TPB demonstrably contains that very issue, and no
+    # other book refers to the backup.
+    for item in db.execute('SELECT * FROM tpb_originals WHERE book_id=?', (key,)).fetchall():
+        cv, digest = item['issue_cv'], item['sha']
+        if cv not in final.entries or not re.fullmatch('[0-9a-f]{64}', digest):
+            continue
+        if db.execute('SELECT 1 FROM tpb_originals WHERE sha=? AND book_id<>?', (digest, key)).fetchone():
+            continue
+        backup = private / 'originals' / digest
+        if backup.exists():
+            # Legacy names have no extension; verify exact source bytes against
+            # the verified index rather than interpreting the backup as a new file.
+            if final.entries[cv].get('source_sha256') != digest or not _same(backup, private, digest):
+                continue
+            _remove(backup, private, digest)
+        db.execute('DELETE FROM tpb_originals WHERE book_id=? AND path=?', (key, item['path']))
+    _remove(archive_path(private, final.sha), private, final.sha)
+    if row and row['sha'] != final.sha:
+        _remove(archive_path(private, row['sha']), private, row['sha'])
+
+
+def _restore_name(entry, cv, number):
+    name = entry.get('source_name', '')
+    if (isinstance(name, str) and name not in ('', '.', '..')
+            and Path(name).name == name and not re.search(r'[\\/:*?"<>|\x00-\x1f]', name)
+            and len(name.encode('utf-8')) <= 240):
+        return Path(name).with_suffix('.cbz').name
+    number = re.sub(r'[^0-9A-Za-z.\-]', '_', number)
+    return f'Issue #{number} [CV{cv}].cbz'
 
 
 def restore(db, book, source, private, recovered):
     key = book['id']
     row = _manifest(db, key)
     if not row:
-        return  # Legacy, private-only assembly never moved any native files.
-    volume_id = db.execute('SELECT id FROM volumes WHERE comicvine_id=?',
-                           (book['series_cv'],)).fetchone()[0]
-    _, root = _folder(db, volume_id)
-    # Restore actual original containers before removing the public collection.
-    restored = set()
-    for original in db.execute('SELECT * FROM tpb_originals WHERE book_id=?', (key,)).fetchall():
-        if original['issue_cv'] not in book['issues']:
-            continue
-        path = Path(original['path'])
-        path.relative_to(root)
-        if path.parent.resolve() != path.parent:
-            raise ValueError('Unsafe original folder')
-        path.parent.mkdir(parents=True, exist_ok=True)
-        _copy(private / 'originals' / original['sha'], private, path, root, original['sha'])
-        _bind(db, path, [original['issue_cv']])
-        restored.add(original['issue_cv'])
+        return  # Legacy private-only build has not retired native sources.
+    # Require all destinations before writing anything; no issues disappear
+    # if an imported cross-series archive has no corresponding local series.
+    destinations = {}
     for cv in book['issues']:
-        if cv in restored:
-            continue
-        native = db.execute('SELECT volume_id,issue_number FROM issues WHERE comicvine_id=?', (cv,)).fetchone()
+        native = db.execute('SELECT volume_id,issue_number FROM issues WHERE comicvine_id=?',
+                            (cv,)).fetchone()
         if not native:
-            continue
+            raise ValueError(f'Add the source series for issue CV{cv} before disassembling')
         folder, library = _folder(db, native[0])
-        # A matching individual file in the correct series is already available.
-        from backend.features.tpb.library import resolve
-        item = resolve(db, [cv])[cv]
-        rows = db.execute("""SELECT f.filepath,f.id FROM files f JOIN issues_files m ON f.id=m.file_id
-                             JOIN issues i ON i.id=m.issue_id WHERE i.comicvine_id=?
-                             AND NOT EXISTS(SELECT 1 FROM tpb_publications p WHERE p.path=f.filepath)""",
-                          (cv,)).fetchall()
-        if any(r[1] in item['file_ids'] and folder in Path(r[0]).parents for r in rows):
-            continue
-        number = re.sub(r'[^0-9A-Za-z.\-]', '_', native[1])
-        target = folder / f'Issue #{number} [CV{cv}].cbz'
+        target = folder / _restore_name(source.entries[cv], cv, native[1])
+        if any(target == other[0] for other in destinations.values()):
+            raise ValueError('Two issues have the same original filename; resolve before disassembly')
+        if (target.exists() or target.is_symlink()) and not _individual(target, library, cv, source.entries[cv]):
+            raise ValueError('Destination already contains a different file: ' + target.name)
+        destinations[cv] = (target, library)
+    restored = {}
+    for cv, (target, library) in destinations.items():
+        entry = source.entries[cv]
         digest = recovered[cv]['sha']
-        _copy(archive_path(private, source.sha, cv), private, target, library, digest)
+        if target.exists() or target.is_symlink():
+            current = _individual(target, library, cv, entry)
+            if current is None:
+                raise ValueError('Destination already contains a different file: ' + target.name)
+        else:
+            _copy(archive_path(private, source.sha, cv), private, target, library, digest)
+            current = _individual(target, library, cv, entry)
+            if current is None:
+                raise ValueError('Restored issue did not pass verification')
         _bind(db, target, [cv])
-        if native[0] == volume_id:
-            # Retire these precise reconstructed CBZs on a subsequent assembly.
-            backup_dir = private / 'originals'
-            backup_dir.mkdir(mode=0o700, exist_ok=True)
-            _copy(target, library, backup_dir / digest, private, digest)
-            db.execute('INSERT OR IGNORE INTO tpb_originals VALUES (?,?,?,?)',
-                       (key, str(target), cv, digest))
+        restored[cv] = dict(sha=current.sha, stamp=current.version, path=str(target))
+    # Durable recovery journal before withdrawing the sole assembled file.
+    db.execute('UPDATE tpb_builds SET recovered=? WHERE book_id=? AND revision=?',
+               (json.dumps(restored), key, book['revision']))
     db.connection.commit()
-    # The private assembled archive still exists and all recovered files
-    # were verified before withdrawing the publicly visible TPB.
-    _remove(Path(row['path']), root, row['sha'])
-    db.execute('DELETE FROM files WHERE filepath=?', (row['path'],))
-    db.execute('UPDATE tpb_publications SET active=0 WHERE book_id=?', (key,))
-    db.connection.commit()
+    finish_restore(db, book, source.sha, private)
+    return restored
+
+
+def finish_restore(db, book, sha, private):
+    key = book['id']
+    row = _manifest(db, key)
+    if not row or row['sha'] != sha:
+        raise ValueError('Publication changed during disassembly')
+    recovered = json.loads(db.execute('SELECT recovered FROM tpb_builds WHERE book_id=? AND revision=?',
+                                     (key, book['revision'])).fetchone()[0])
+    for cv in book['issues']:
+        info = recovered.get(str(cv), {})
+        if not info.get('path') or not unchanged(Path(info['path']), info['stamp'], info['sha']):
+            raise ValueError('Restored issue missing or changed; TPB preserved')
+    _, library = _root_for_book(db, book)
+    if row['active']:
+        _remove(Path(row['path']), library, row['sha'])
+        db.execute('DELETE FROM files WHERE filepath=?', (row['path'],))
+        db.execute('UPDATE tpb_publications SET active=0 WHERE book_id=?', (key,))
+        db.connection.commit()
+    # Staged issues are disposable only after every destination was verified.
+    for cv in book['issues']:
+        path = archive_path(private, sha, cv)
+        if path.exists():
+            current = archive.inspect_source(path, private, cv=cv)
+            target = Path(recovered[str(cv)]['path'])
+            if not _individual(target, target.parent, cv, current.entries[cv]):
+                raise ValueError('Staged issue differs from restored file; preserved')
+            _remove(path, private, current.sha)
+    _remove(archive_path(private, sha), private, sha)
 
 
 def managed_paths(db):

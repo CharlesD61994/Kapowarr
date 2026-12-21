@@ -4,7 +4,7 @@ from zipfile import ZipFile
 from unittest.mock import patch
 from pathlib import Path
 
-from backend.features.tpb import worker, publication
+from backend.features.tpb import worker, publication, archive
 from backend.features.tpb.storage import private_root
 from Tbackend.features.tpb_assembly import png
 from Tbackend.features.tpb_library import LibraryFixture
@@ -41,20 +41,24 @@ class PublicationTests(LibraryFixture):
         public = self.path()
         self.assertEqual(public.parent,self.paths[0].parent)
         self.assertFalse(self.paths[0].exists())
-        self.assertEqual(self.paths[1].read_bytes(),self.originals[1])
-        self.assertEqual(public.read_bytes(),(self.private/(book['build']['sha256']+'.cbz')).read_bytes())
+        self.assertFalse(self.paths[1].exists())
+        self.assertFalse(list(self.private.glob('*.cbz')))
         self.assertEqual(publication.native_bindings(self.db,1),{str(public):[1]})
         self.assertEqual(publication.native_bindings(self.db,2),{str(public):[2]})
         self.assertEqual(book['owned_count'],2)
         self.assertTrue(book['issues'][0]['verified_tpb_ids'])
         book = self.wait('disassemble')
         self.assertFalse(public.exists())
-        self.assertEqual(self.paths[0].read_bytes(),self.originals[0])
+        self.assertEqual(ZipFile(self.paths[0]).read('000001.png'), png('red'))
         self.assertEqual(book['build']['recovered'],[501,502])
+        self.assertEqual(ZipFile(self.paths[1]).read('000001.png'), png('green'))
+        self.assertFalse(list(self.private.glob('*.cbz')))
         self.assertEqual(publication.native_bindings(self.db,1),{})
         self.assertTrue(self.wait('assemble')['build']['published'])
         self.assertFalse(self.paths[0].exists())
         self.assertTrue(public.exists())
+        self.assertFalse(self.paths[1].exists())
+        self.assertFalse(list(self.private.glob('*.cbz')))
         self.assertFalse(self.db.execute('PRAGMA foreign_key_check').fetchall())
 
     def test_legacy_private_archive_can_publish_without_reassembling(self):
@@ -98,7 +102,7 @@ class PublicationTests(LibraryFixture):
         self.paths[0].unlink()
         self.wait('disassemble')
         self.assertFalse(public.exists())
-        self.assertEqual(self.paths[0].read_bytes(),self.originals[0])
+        self.assertEqual(ZipFile(self.paths[0]).read('000001.png'), png('red'))
 
     def test_cover_update_republishes_same_path_and_restores(self):
         from Tbackend.features import tpb_assembly
@@ -123,4 +127,4 @@ class PublicationTests(LibraryFixture):
         self.assertTrue(self.request(suffix='/1')['build']['published'])
         self.wait('disassemble')
         self.assertFalse(public.exists())
-        self.assertEqual(self.paths[0].read_bytes(),self.originals[0])
+        self.assertEqual(ZipFile(self.paths[0]).read('000001.png'), png('red'))

@@ -450,8 +450,8 @@ function setupTPBs(parent, apiKey) {
 						'download.svg', 'Download TPB');
 					actions.append(link);
 					secondary.push(button('Disassemble', () => act('disassemble')));
-                    if (build.published === false) {
-                        const publish = button('Publish to library', () => act('publish'));
+                    if (build.published === false || build.needs_finalization || build.retained) {
+                        const publish = button(build.published ? 'Finalize TPB' : 'Publish to library', () => act('publish'));
                         publish.className = 'tpb-primary tpb-assemble';
                         info.append(publish);
                     }

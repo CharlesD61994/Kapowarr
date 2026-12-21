@@ -18,7 +18,7 @@ from backend.features.tpb.covers import get_cover
 from backend.features.tpb.library import resolve, source_root
 from backend.features.tpb.service import _series
 from backend.features.tpb.storage import (archive_path, builds, db_path, memberships,
-                                          private_root, unchanged)
+                                          private_root, unchanged, locate, recovered_path)
 
 _guard = Lock()
 _running = set()
@@ -173,7 +173,8 @@ def _select_sources(db, root, ids, progress):
             if allowed:
                 candidates.append((path, Path(allowed), None if shared else cv, None))
         for sha in registered.get(cv, {}):
-            candidates.append((archive_path(root, sha), root, None, sha))
+            path = locate(db, sha, root)
+            candidates.append((path, path.parent, None, sha))
         sources = []
         for path, folder, individual, expected in candidates:
             if sources and (individual is None or sources[0].indexed):
@@ -265,7 +266,8 @@ def _update_cover(db, job, root, series, book, ids, progress):
     from hashlib import sha256
     if sha256(candidate['data']).hexdigest() != candidate['sha']:
         raise ValueError('Selected cover is corrupt')
-    previous = archive.inspect_source(archive_path(root, current['sha']), root, expected=current['sha'])
+    previous_path = locate(db, current['sha'], root)
+    previous = archive.inspect_source(previous_path, previous_path.parent, expected=current['sha'])
     if list(previous.entries) != ids:
         raise ValueError('Existing archive does not match the current boundaries')
     book = dict(book, isbn=candidate['isbn'])
@@ -273,7 +275,8 @@ def _update_cover(db, job, root, series, book, ids, progress):
     refs = [_source_ref(previous, cv, items[cv]) for cv in ids]
     sha = archive.assemble(root, series, book, [previous] * len(ids), refs, progress,
                            lambda _sha: None, candidate['data'])
-    source = archive.inspect_source(archive_path(root, sha), root, expected=sha)
+    path = locate(db, sha, root)
+    source = archive.inspect_source(path, path.parent, expected=sha)
     if list(source.entries) != ids or any(
             [p['sha256'] for p in source.entries[cv]['pages']] !=
             [p['sha256'] for p in previous.entries[cv]['pages']] or
@@ -356,14 +359,23 @@ def _execute(db, job):
             _update_cover(db, job, root, row[1], book, ids, progress)
         current = db.execute('SELECT revision FROM tpb_books WHERE id=?', (key,)).fetchone()[0]
         new_sha = db.execute('SELECT sha FROM tpb_builds WHERE book_id=? AND revision=?', (key,current)).fetchone()[0]
-        source = archive.inspect_source(archive_path(root,new_sha), root, expected=new_sha)
+        path = locate(db,new_sha,root)
+        source = archive.inspect_source(path, path.parent, expected=new_sha)
         publication.publish(db, book, source, root)
         return
     build = db.execute('SELECT sha,stamp FROM tpb_builds WHERE book_id=? AND revision=?',
                        (key, rev)).fetchone()
     sha = build[0] if build else job['staged']
+    if action == 'disassemble' and build:
+        published = db.execute('SELECT * FROM tpb_publications WHERE book_id=?', (key,)).fetchone()
+        info = json.loads(db.execute('SELECT recovered FROM tpb_builds WHERE book_id=? AND revision=?', (key,rev)).fetchone()[0])
+        if published and len(info) == len(ids) and all(
+                info.get(str(cv), {}).get('path') and unchanged(recovered_path(root, sha, cv, info[str(cv)]), info[str(cv)]['stamp'], info[str(cv)]['sha'])
+                for cv in ids):
+            publication.finish_restore(db, book, sha, root)
+            return
     repairing = bool(action == 'assemble' and build and
-                     not unchanged(archive_path(root, sha), json.loads(build[1]), sha))
+                     not unchanged(locate(db, sha, root), json.loads(build[1]), sha))
     if action == 'check' or not sha or repairing:
         if book.get('confidence') == 'estimated':
             raise ValueError('Review estimated boundaries before assembly')
@@ -383,7 +395,8 @@ def _execute(db, job):
     # A completed file alone does not establish ownership. Replay this verification
     # if the process stopped between durable install and database registration.
     try:
-        source = archive.inspect_source(archive_path(root, sha), root, expected=sha)
+        path = locate(db, sha, root)
+        source = archive.inspect_source(path, path.parent, expected=sha)
     except (OSError, ValueError, BadZipFile) as exc:
         raise ValueError('Archive missing or damaged. Original files and existing archive were preserved.') from exc
     _register(db, job, source, ids)
@@ -400,7 +413,9 @@ def _execute(db, job):
             restored_sha = archive.recover_issue(root, source, cv)
             recovered[cv] = dict(sha=restored_sha, stamp=archive.stamp(archive_path(root, sha, cv)))
             progress(index)
-        publication.restore(db, book, source, root, recovered)
+        result = publication.restore(db, book, source, root, recovered)
+        if isinstance(result, dict):
+            recovered = result
         db.execute('UPDATE tpb_builds SET recovered=? WHERE book_id=? AND revision=?',
                    (json.dumps(recovered), key, rev))
 

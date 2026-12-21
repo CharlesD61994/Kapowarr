@@ -67,8 +67,8 @@ class PullboxImportTests(LibraryFixture):
         self.wait()
         self.assertEqual(self.request(suffix='/1')['build']['recovered'], [501, 502])
         self.assertFalse(source.exists())
-        self.assertTrue(list(self.paths[0].parent.glob('Issue #1*.cbz')))
-        self.assertTrue(list(self.paths[1].parent.glob('Issue #1*.cbz')))
+        self.assertTrue(list(self.paths[0].parent.glob('original.cbz')))
+        self.assertTrue(list(self.paths[1].parent.glob('original.cbz')))
         self.assertEqual(self.request('POST', '/import-pullbox', status=202)['queued'], [])
         for pos, cv in enumerate([501, 502]):
             with self.client.get(f'{self.url}/1/archive/{cv}?api_key=fixture') as response:
@@ -79,7 +79,10 @@ class PullboxImportTests(LibraryFixture):
         self.request('POST', '/1/assemble', status=202)
         self.wait()
         self.assertEqual(self.request(suffix='/1')['build']['recovered'], [])
-        self.assertEqual(source.read_bytes(), original)
+        from backend.features.tpb.archive import inspect_source
+        built = inspect_source(source, source.parent)
+        self.assertEqual(list(built.entries), [501, 502])
+        self.assertFalse(list((self.root / 'tpb').glob('*.cbz')))
 
     def test_corrupt_index_never_registers_ownership(self):
         path = self.create_archive(corrupt=True)

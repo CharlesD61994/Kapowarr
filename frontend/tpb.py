@@ -1,6 +1,7 @@
 """TPB endpoints registered on the authenticated Kapowarr API."""
 
 from io import BytesIO
+import json
 
 from flask import request, send_file
 
@@ -10,7 +11,7 @@ from backend.base.definitions import KapowarrException
 from backend.features.tpb.books import Conflict
 from backend.features.tpb.boundaries import boundaries, export_map
 from backend.features.tpb.service import _series, manual_book, shelf, resolve_extra
-from backend.features.tpb.storage import archive_path, builds, jobs, private_root
+from backend.features.tpb.storage import archive_path, builds, jobs, private_root, locate, recovered_path
 from backend.features.tpb.worker import enqueue
 from backend.internals.db import get_db
 
@@ -66,7 +67,14 @@ def register_tpb(api, auth, return_api):
                 build = builds(db, _series(db, volume_id)).get(book_id)
                 if not build or not (build['verified'] if cv is None else cv in build['recovered']):
                     raise LookupError('No verified archive')
-                path = archive_path(private_root(db), build['sha256'], cv)
+                root = private_root(db)
+                if cv is None:
+                    path = locate(db, build['sha256'], root)
+                else:
+                    record = db.execute('SELECT a.recovered FROM tpb_builds a JOIN tpb_books b '
+                                        'ON a.book_id=b.id AND a.revision=b.revision WHERE b.id=?',
+                                        (book_id,)).fetchone()
+                    path = recovered_path(root, build['sha256'], cv, json.loads(record[0])[str(cv)])
                 return send_file(path, as_attachment=True, download_name=(
                     f'tpb-{book_id}.cbz' if cv is None else f'issue-{cv}.cbz')), 200
             if action:

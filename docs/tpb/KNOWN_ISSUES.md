@@ -14,36 +14,38 @@ Les plages avec trous et les références Pullbox composées uniquement d'identi
 
 L'assemblage prend les CBZ/ZIP, CBR/RAR et CB7/7z non chiffrés avec images JPEG, PNG, GIF ou WebP et un éventuel ComicInfo.xml. Il refuse les fichiers annexes inconnus, les limites dépassées (64 Mio par page, 50 millions de pixels, 30 000 pages, 16 Gio, index 16 Mio, XML 1 Mio), les doubles sources individuelles, les cartes estimées et les archives partagées sans index Pullbox v1 prouvant les pages et les CV. La qualité des associations natives d'un fichier individuel reste déterminante.
 
-Le dernier diagnostic peut vieillir. L'assemblage revérifie les fichiers. La publication réversible est décrite ci-dessous. Les CBZ de restitution sont normalisés. Les anciennes révisions restent sur disque avec leur index, sans nettoyage automatique. Après restauration d'une sauvegarde ou modification externe, revérifier les archives. Un changement d'attributs de fichier est distingué d'un changement de contenu par SHA-256. Une archive privée enregistrée réellement endommagée est conservée sous un nom de quarantaine avant réparation explicite à partir de sources vérifiées. Aucun écrasement d'une destination étrangère. Une archive manquante peut être reconstruite à partir des sources vérifiées. Les tests ciblent Linux et un seul processus Kapowarr par base.
+Le dernier diagnostic peut vieillir. L'assemblage revérifie les fichiers. La publication réversible est décrite ci-dessous. Les CBZ de restitution sont normalisés. Les anciennes archives privées non vérifiées ne sont pas effacées automatiquement. Après restauration d'une sauvegarde ou modification externe, revérifier les archives. Un changement d'attributs de fichier est distingué d'un changement de contenu par SHA-256. Une archive privée enregistrée réellement endommagée est conservée sous un nom de quarantaine avant réparation explicite à partir de sources vérifiées. Aucun écrasement d'une destination étrangère. Une archive manquante peut être reconstruite à partir des sources vérifiées. Les tests ciblent Linux et un seul processus Kapowarr par base.
 
 
-Étape 6 : le lookup ISBN ne crée ni issues ni séries. Un titre non numéroté requiert des noms explicites de séries. Les candidats relevant d'autres runs, les références locales absentes, les contenus partiels ou impossibles à parser nécessitent une intervention manuelle. Les déclarations contradictoires sont présentées séparément, pas fusionnées; l'ordre du catalogue n'est pas nécessairement celui des pages imprimées. Google Books apporte des métadonnées seulement si le format n'est pas prouvé. Le moteur ISBN prend en charge les sources PRH et Open Library, pas toutes les bibliographies ni les index GCD/DC complémentaires. Aucun test réseau réel effectué. Les images proviennent de PRH ou d'une édition paperback exacte Open Library. La recherche sans ISBN utilise des titres exacts et reste soumise au choix manuel; les fournisseurs peuvent être incomplets ou indisponibles. Le remplacement d'une couverture sur un recueil assemblé vérifié crée une nouvelle révision en préservant toutes les pages d'issues et l'ancien fichier privé. Réparer un recueil endommagé avant de remplacer sa couverture. Le cache des aperçus est volatil (10 minutes, six candidats). Les JPEG validés et dédupliqués sont conservés dans SQLite, avec sauvegarde de la base; les images orphelines ne sont pas nettoyées automatiquement. Le JSON reste portable et ne contient pas les octets d'image. Safari iPhone n'a pas été validé.
+Étape 6 : le lookup ISBN ne crée ni issues ni séries. Un titre non numéroté requiert des noms explicites de séries. Les candidats relevant d'autres runs, les références locales absentes, les contenus partiels ou impossibles à parser nécessitent une intervention manuelle. Les déclarations contradictoires sont présentées séparément, pas fusionnées; l'ordre du catalogue n'est pas nécessairement celui des pages imprimées. Google Books apporte des métadonnées seulement si le format n'est pas prouvé. Le moteur ISBN prend en charge les sources PRH et Open Library, pas toutes les bibliographies ni les index GCD/DC complémentaires. Aucun test réseau réel effectué. Les images proviennent de PRH ou d'une édition paperback exacte Open Library. La recherche sans ISBN utilise des titres exacts et reste soumise au choix manuel; les fournisseurs peuvent être incomplets ou indisponibles. Le remplacement d'une couverture sur un recueil assemblé vérifié crée une nouvelle révision en préservant toutes les pages d'issues puis en remplaçant le CBZ public vérifié. Réparer un recueil endommagé avant de remplacer sa couverture. Le cache des aperçus est volatil (10 minutes, six candidats). Les JPEG validés et dédupliqués sont conservés dans SQLite, avec sauvegarde de la base; les images orphelines ne sont pas nettoyées automatiquement. Le JSON reste portable et ne contient pas les octets d'image. Safari iPhone n'a pas été validé.
 
 Lecture RAR/7z via libarchive; le RAR4 solide utilise le binaire natif Linux amd64. Les archives chiffrées, certains formats RAR multiparties et PDF ne sont pas pris en charge. Les fichiers temporaires nécessitent assez d'espace disque; aucune conversion persistante des sources.
 
 ### Import d'archives Pullbox
 
-Depuis le menu TPBs de la série, **Import Pullbox TPBs** inspecte les CBZ de son dossier et les fichiers nommés TPB*.cbz de sa racine de bibliothèque (250 candidats, 6 000 dossiers, 100 000 fichiers au maximum). Le recueil doit déclarer la série d'origine dans ComicInfo.xml, comporter un membre de la série via son identifiant ComicVine et un index Pullbox.json v1 complet avec des identifiants ComicVine uniques. Les ID internes Pullbox ne sont jamais interprétés comme des ID Kapowarr. Les recueil sans index, à contenu incomplet ou en conflit avec une définition existante ne sont pas devinés. Une carte candidate est créée puis la vérification complète est confiée au worker; en cas d'échec, elle reste non assemblée, avec le diagnostic. L'archive vérifiée est copiée intégralement dans le stockage TPB privé, sans déplacer ni effacer le fichier de bibliothèque. La restitution et la publication suivent le même mécanisme que les TPB locaux, décrit ci-dessous. Cette approche demande de l'espace disque supplémentaire.
+Depuis le menu TPBs de la série, **Import Pullbox TPBs** inspecte les CBZ de son dossier et les fichiers nommés TPB*.cbz de sa racine de bibliothèque (250 candidats, 6 000 dossiers, 100 000 fichiers au maximum). Le recueil doit déclarer la série d'origine dans ComicInfo.xml, comporter un membre de la série via son identifiant ComicVine et un index Pullbox.json v1 complet avec des identifiants ComicVine uniques. Les ID internes Pullbox ne sont jamais interprétés comme des ID Kapowarr. Les recueil sans index, à contenu incomplet ou en conflit avec une définition existante ne sont pas devinés. Une carte candidate est créée puis la vérification complète est confiée au worker; en cas d'échec, elle reste non assemblée, avec le diagnostic. L'archive existante est adoptée directement, sans copie permanente. La restitution et la publication suivent le même mécanisme que les TPB locaux.
 
 ### Publication réversible dans la bibliothèque
-Les archives privées restent dans le répertoire tpb à côté de la base de données.
-Après assemblage vérifié, un CBZ est publié dans le dossier natif de la série.
-Les anciens assemblages privés peuvent être publiés via Publish to library ou
-Assemble all. Chaque fichier individuel du volume parent correspondant exactement
-au SHA-256 indexé est copié sans modification dans tpb/originals, vérifié et
-journalisé avant d'être retiré de la bibliothèque. Les fichiers partagés,
-les éditions différentes, les sources ambiguës et les originaux des autres
-séries restent en place. Le désassemblage restaure les originaux exacts,
-ou reconstruit des CBZ indexés si les originaux sont absents, avant de retirer
-le TPB public. Les conflits de destination ne sont jamais écrasés.
-Les archives Pullbox importées utilisent leur fichier public existant, et
-la même restauration. Un membre sans série native reste disponible via
-le téléchargement d'issue depuis l'archive vérifiée.
+Le CBZ final vit dans le dossier natif de la série principale; aucune copie
+permanente n'est créée dans le stockage privé. L'index Pullbox.json embarque
+les références ComicVine, noms d'origine, plages de pages et empreintes,
+l'ordre de lecture et les ComicInfo.xml individuels. Après validation du CBZ
+final et de son index, les sources individuelles correspondantes sont
+retirées, y compris dans les autres séries. Les fichiers partagés, différents,
+non vérifiables ou ambigus sont préservés et signalés. Les fichiers temporaires
+nécessitent de l'espace libre pendant l'opération.
+Le désassemblage recrée les CBZ individuels dans leurs séries respectives;
+les octets des images et du ComicInfo sont préservés, pas la compression ni
+le conteneur RAR/ZIP original. Les destinations existantes non concordantes
+ne sont jamais écrasées. Une série native absente doit être ajoutée avant
+de désassembler. Le TPB est retiré seulement après vérification et
+journalisation de toutes les restitutions.
+Les archives Pullbox importées utilisent le fichier existant. Les anciens
+assemblages privés peuvent être publiés via Publish to library; Finalize TPB
+retire les copies et les sources antérieures dont l'identité est prouvée,
+sans supprimer d'archives historiques ou douteuses à l'aveugle.
 Les fichiers publiés sont associés aux issues natives et protégés contre les
 renommages, conversions et suppressions ordinaires; désassembler avant de
-déplacer ou supprimer une série liée. Le suivi Komga est laissé à son scan
-de bibliothèque. Les archives et sauvegardes privées ne sont pas nettoyées
-automatiquement. Prévoir de l'espace et sauvegarder la base ainsi que tpb/.
-Aucune action n'est lancée automatiquement sur les anciens assemblages
-au démarrage. Le bloc gris et les clignotements Safari doivent être validés
-sur un iPhone réel.
+déplacer ou supprimer une série liée. Komga doit rescanner sa bibliothèque.
+Aucune action automatique n'est lancée sur les anciens assemblages au démarrage.
+Le bloc gris et les clignotements Safari doivent être validés sur un iPhone réel.
