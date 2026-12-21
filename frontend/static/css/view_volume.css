@@ -496,12 +496,21 @@ tbody .issue-title:hover {
 }
 :root.volume-page body > header {
     position: relative;
-    z-index: 2;
+    z-index: 10;
     justify-content: flex-start;
     align-items: center;
     gap: .45rem;
     padding-top: calc(.65rem + env(safe-area-inset-top, 0px));
     padding-bottom: .5rem;
+}
+/* Keep every shelf control beneath the header dropdown; dialogs still
+   cover the header. This also isolates the higher-z-index TPB card menus. */
+:root.volume-page body > .nav-main {
+    isolation: isolate;
+    z-index: 0;
+}
+:root.volume-page body > .window[show-window] {
+    z-index: 20;
 }
 .volume-page .menu-title-container {
     flex: 0 0 auto;
@@ -591,6 +600,7 @@ body:has(.loading-container > main.hidden) .volume-header-actions {
 }
 .volume-more-content {
     position: absolute;
+    z-index: 1;
     top: calc(100% + 8px);
     right: 0;
     width: min(230px, calc(100vw - 24px));

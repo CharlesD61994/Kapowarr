@@ -427,7 +427,7 @@
         flex: 0 0 var(--header-height);
         position: sticky;
         top: 0;
-        z-index: 3;
+        z-index: 10;
     }
     body:has(#volume-content) > .nav-main {
         flex: 1 0 auto;
@@ -464,7 +464,7 @@
     }
     body:has(#volume-content) > .window[show-window] {
         position: fixed;
-        z-index: 5;
+        z-index: 20;
         overscroll-behavior: contain;
     }
 }

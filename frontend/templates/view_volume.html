@@ -5,13 +5,13 @@
 {% block viewport_options %}, viewport-fit=cover{% endblock %}
 {% block css %}
 	<link rel="stylesheet" href="{{ url_for('static', filename='css/window.css') }}">
-	<link rel="stylesheet" href="{{ url_for('static', filename='css/view_volume.css', v='compact-series-header-1') }}">
-	<link rel="stylesheet" href="{{ url_for('static', filename='css/tpb.css', v='compact-series-header-1') }}">
+	<link rel="stylesheet" href="{{ url_for('static', filename='css/view_volume.css', v='compact-series-header-2') }}">
+	<link rel="stylesheet" href="{{ url_for('static', filename='css/tpb.css', v='compact-series-header-2') }}">
 {% endblock %}
 {% block js %}
 	<script src="{{ url_for('static', filename='js/tpb.js', v='tpb-future-boundaries-1') }}" defer></script>
 	<script src="{{ url_for('static', filename='js/window.js') }}" defer></script>
-	<script src="{{ url_for('static', filename='js/view_volume.js', v='compact-series-header-1') }}" defer></script>
+	<script src="{{ url_for('static', filename='js/view_volume.js', v='compact-series-header-2') }}" defer></script>
 {% endblock %}
 
 {% block right_side_header %}
