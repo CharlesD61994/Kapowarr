@@ -28,7 +28,8 @@ log = logging.getLogger(__name__)
 def enqueue(db, volume_id, book_id, action, approvals=None):
     if action == 'retire':
         if (not isinstance(approvals, list) or not 1 <= len(approvals) <= 500
-                or any(not isinstance(a, dict) or set(a) != {'file_id','token'}
+                or any(not isinstance(a, dict) or set(a) not in ({'file_id','token'},{'file_id','token','allow_unverified'})
+                       or ('allow_unverified' in a and a['allow_unverified'] is not True)
                        or type(a['file_id']) is not int or a['file_id'] <= 0
                        or not isinstance(a['token'], str) or not re.fullmatch('[0-9a-f]{64}',a['token'])
                        for a in approvals)

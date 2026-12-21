@@ -286,6 +286,12 @@
 #tpb-panel .tpb-cover-review article { margin-block: .5rem; }
 #tpb-panel .tpb-cover-review article img { max-width: min(100%, 12rem); }
 #tpb-panel .tpb-cover-review button { margin-block: .15rem; }
+#tpb-panel .tpb-retire-review { display: grid; gap: .65rem; border-top: 1px solid var(--border-color); padding-top: .75rem; min-width: 0; }
+#tpb-panel .tpb-retire-file { display: grid; gap: .35rem; padding: .65rem; border: 1px solid var(--border-color); border-radius: .4rem; min-width: 0; }
+#tpb-panel .tpb-retire-choice { display: flex; gap: .65rem; align-items: flex-start; cursor: pointer; padding: .45rem 0; }
+#tpb-panel .tpb-retire-choice input { flex: 0 0 22px; width: 22px; min-height: 22px; height: 22px; margin: 0; accent-color: var(--accent-color); }
+#tpb-panel .tpb-retire-review .tpb-row button { max-width: 100%; }
+#tpb-panel .tpb-retire-review progress { margin-top: 0; }
 
 /* Restyle only the main issue list, not the native management dialogs.
    Real native row nodes and buttons remain in place for task/socket updates. */

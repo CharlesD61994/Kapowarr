@@ -255,20 +255,75 @@ class PublicationTests(LibraryFixture):
             self._retirement([self._approval(review)],'failed')
         self.assertTrue(self.paths[1].exists())
 
-    def test_retirement_blocks_unsupported_and_indexed_files(self):
+    def test_retirement_unreadable_copy_requires_separate_explicit_approval(self):
         self.wait('assemble')
         public = self.path()
-        fid = self._reimport_alternate()
+        original_archive = public.read_bytes()
+        self._reimport_alternate()
         self.paths[1].write_bytes(b'unsupported archive')
         review = self.request(suffix='/1/retire')[0]
-        self.assertEqual(review['status'],'blocked')
-        self.assertNotIn('token',review)
+        self.assertEqual(review['status'],'unverified')
+        self.assertIn('Invalid comic archive signature',review['detail'])
+        self.assertIsNone(review['individual_pages'])
+        self.assertEqual(review['tpb_pages'],1)
+        approval = self._approval(review)
+        with self.assertLogs(worker.log,level='ERROR'):
+            book = self._retirement([approval],'failed')
+        self.assertIn('Explicit approval',book['job']['error'])
+        self.assertTrue(self.paths[1].exists())
+        approval['allow_unverified'] = True
+        # Any byte change invalidates the approval, even if still unreadable.
+        self.paths[1].write_bytes(b'other unsupported archive')
+        with self.assertLogs(worker.log,level='ERROR'):
+            self._retirement([approval],'failed')
+        self.assertTrue(self.paths[1].exists())
+        approved = dict(self._approval(self.request(suffix='/1/retire')[0]),allow_unverified=True)
+        book = self._retirement([approved])
+        self.assertEqual(book['build']['retained'],0)
+        self.assertEqual(public.read_bytes(),original_archive)
+        self.assertFalse(self.paths[1].exists())
+        self.assertIn(2,publication.hidden_collected_volumes(self.db))
+        self.wait('disassemble')
+        self.assertEqual(ZipFile(self.paths[1]).read('000001.png'),png('green'))
+
+    def test_retirement_blocks_indexed_files_even_if_other_members_are_unsupported(self):
+        self.wait('assemble')
+        public = self.path()
+        self._reimport_alternate()
         self.paths[1].write_bytes(public.read_bytes())
         review = self.request(suffix='/1/retire')[0]
         self.assertEqual(review['status'],'blocked')
         self.assertEqual(review['reason'],'Indexed collection')
         self.assertNotIn('token',review)
+        with ZipFile(self.paths[1],'a') as z:
+            z.writestr('notes.txt','Unsupported sidecar')
+        review = self.request(suffix='/1/retire')[0]
+        self.assertEqual(review['status'],'blocked')
+        self.assertNotIn('token',review)
         self.assertTrue(self.paths[1].exists())
+
+    def test_retirement_protects_outside_folder_and_shared_physical_file(self):
+        self.wait('assemble')
+        fid = self._reimport_alternate()
+        self.paths[1].write_bytes(b'unreadable')
+        # An outside path is protected, even if it is exclusively linked to
+        # a TPB member in the database.
+        outside = self.paths[1].parent.parent / 'other.cbz'
+        outside.write_bytes(b'outside')
+        self.db.execute('UPDATE files SET filepath=? WHERE id=?',(str(outside),fid))
+        self.db.connection.commit()
+        review = self.request(suffix='/1/retire')[0]
+        self.assertEqual(review['status'],'blocked')
+        self.assertNotIn('token',review)
+        self.db.execute('UPDATE files SET filepath=? WHERE id=?',(str(self.paths[1]),fid))
+        self.db.connection.commit()
+        alias = self.paths[1].with_name('alias.cbz')
+        import os
+        os.link(self.paths[1],alias)
+        review = self.request(suffix='/1/retire')[0]
+        self.assertEqual(review['status'],'blocked')
+        self.assertNotIn('token',review)
+        self.assertTrue(outside.exists() and self.paths[1].exists() and alias.exists())
 
     def test_duplicate_collection_alias_hidden_only_if_verified_same_file(self):
         self.wait('assemble')

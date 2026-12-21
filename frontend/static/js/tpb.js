@@ -25,6 +25,7 @@ function setupTPBs(parent, apiKey, initialShelf) {
 	let coverSession = null;
 	let coverBatch = null;
 	const mounted = new Map();
+    const retireSessions = new Map();
 	let activeSearches = new Set();
 	let shelfGeneration = 0;
 	let refresh;
@@ -473,8 +474,12 @@ function setupTPBs(parent, apiKey, initialShelf) {
 					actions.append(link);
 					secondary.push(button('Disassemble', () => act('disassemble')));
                     if (build.published === false || build.needs_finalization || build.retained) {
-                        const publish = button(build.published ? 'Finalize TPB' : 'Publish to library',
-                            () => build.published && build.retained ? run(() => reviewRetained(book)) : act('publish'));
+                        const session = retireSessions.get(book.id);
+                        const publish = button(session?.phase === 'loading' ? 'Checking files…' :
+                            session?.phase === 'submitting' || session?.phase === 'queued' ? 'Finalizing…' :
+                            build.published ? 'Finalize TPB' : 'Publish to library',
+                            () => build.published && build.retained ? reviewRetained(book) : act('publish'));
+                        publish.disabled = ['loading','submitting','queued'].includes(session?.phase);
                         publish.className = 'tpb-primary tpb-assemble';
                         info.append(publish);
                     }
@@ -515,6 +520,7 @@ function setupTPBs(parent, apiKey, initialShelf) {
 				})));
 			}
 			if (coverSession?.id === book.id) entry.append(renderCoverReview(book));
+            if (retireSessions.has(book.id)) entry.append(renderRetireReview(book));
 
 			if (secondary.length) actions.prepend(cardMenu(book, secondary));
 			if (showMembers) {
@@ -541,35 +547,173 @@ function setupTPBs(parent, apiKey, initialShelf) {
 		return entry;
 	}
 
+    async function retireError(error) {
+        const body = error instanceof Response ? await error.json().catch(() => null) : null;
+        return body?.error || (error instanceof Response ? 'Server error (HTTP ' + error.status + ')' :
+            error.message || 'Could not review retained files. Please retry.');
+    }
+
+    // Keep the review in the card. Mobile Safari can dismiss or delay native
+    // dialogs after asynchronous requests, leaving the old button looking inert.
+    function refreshRetireCard() {
+        reconcile(shelfBooks, false);
+    }
+
     async function reviewRetained(book) {
-        message.textContent = 'Verifying TPB and retained individual files…';
-        const endpoint = base + '/' + book.id + '/retire';
-        const {result: files} = await fetchAPI(endpoint, apiKey);
-        const approvals = [];
-        const blocked = [];
-        for (const file of files) {
-            if (file.status === 'blocked') {
-                blocked.push(file.label + ' · ' + file.reason);
-                continue;
-            }
-            if (file.status === 'different' && !window.confirm(
-                file.label + (file.title ? ' · ' + file.title : '') + '\n\n' +
-                file.filename + '\n' +
-                'Individual copy: ' + file.individual_pages + ' pages. TPB: ' + file.tpb_pages + ' pages.\n' +
-                'The page contents differ. The assembled TPB is verified.\n\n' +
-                'Permanently delete this individual copy and keep ONLY the version inside the TPB? ' +
-                'Disassembly will restore the TPB version, not this copy.')) continue;
-            approvals.push({file_id: file.file_id, token: file.token});
+        const previous = retireSessions.get(book.id);
+        if (['loading','submitting','queued'].includes(previous?.phase)) return;
+        const session = {phase:'loading', version:0, files:[], selected:new Set(), error:''};
+        retireSessions.set(book.id, session);
+        refreshRetireCard();
+        try {
+            const {result: files} = await fetchAPI(base + '/' + book.id + '/retire', apiKey);
+            if (!Array.isArray(files)) throw Error('Invalid file review response');
+            session.files = files;
+            session.selected = new Set(files.filter(f => f.status === 'identical' && f.token).map(f => f.file_id));
+            session.phase = 'review';
+        } catch (error) {
+            session.phase = 'error';
+            session.error = await retireError(error);
         }
-        if (!approvals.length) {
-            message.textContent = blocked.length ? 'No files removed · ' + blocked.join(' · ') : 'No files removed';
-            if (blocked.length) window.alert('Protected files were not removed:\n' + blocked.join('\n'));
-            await shelf();
+        if (retireSessions.get(book.id) === session) {
+            session.version++;
+            refreshRetireCard();
+        }
+    }
+
+    function renderRetireReview(book) {
+        const panel = node('section', '');
+        panel.className = 'tpb-retire-review';
+        panel.setAttribute('aria-label', 'Finalize TPB review');
+        const session = retireSessions.get(book.id);
+        panel.append(node('h3', 'Finalize TPB · Review individual files'));
+        const status = node('p', '');
+        status.setAttribute('role','status');
+        panel.append(status);
+        const cancel = button('Cancel', () => {
+            retireSessions.delete(book.id);
+            refreshRetireCard();
+        });
+        if (session.phase === 'loading') {
+            status.textContent = 'Verifying the assembled TPB and the individual copies. Large archives can take a minute…';
+            const loading = node('progress','');
+            loading.setAttribute('aria-label','Verifying archive');
+            panel.append(loading,cancel);
+            return panel;
+        }
+        if (session.phase === 'submitting' || session.phase === 'queued') {
+            status.textContent = session.phase === 'queued' ? 'Removal queued · verifying selected files again…' :
+                'Submitting confirmed files…';
+            const progress = node('progress','');
+            progress.setAttribute('aria-label','Finalizing TPB');
+            panel.append(progress);
+            if (session.phase === 'queued' && session.error) {
+                const error = node('p',session.error);
+                error.className = 'tpb-error';
+                panel.append(error,button('Refresh status', () => shelf().catch(() => scheduleShelf(2500))));
+            }
+            return panel;
+        }
+        if (session.phase === 'error') {
+            const error = node('p',session.error);
+            error.className = 'tpb-error';
+            panel.append(error,button('Try again', () => reviewRetained(book)),cancel);
+            return panel;
+        }
+        status.textContent = session.files.length ?
+            'The assembled TPB has been verified. Select only the individual copies you want to permanently remove.' :
+            'No retained individual files were found.';
+        const selectedCount = node('small','');
+        const submit = button('Remove selected copies', () => submitRetained(book,session));
+        submit.className = 'tpb-primary';
+        function setCount() {
+            const count = session.selected.size;
+            selectedCount.textContent = count + ' selected';
+            submit.disabled = count === 0;
+        }
+        for (const file of session.files) {
+            const line = node('div','');
+            line.className = 'tpb-retire-file';
+            line.append(node('strong',file.label),node('small',file.filename));
+            if (file.title) line.append(node('small',file.title));
+            if (file.status === 'blocked' || !file.token) {
+                const reason = node('p','Protected · ' + (file.reason || 'Cannot verify this file'));
+                reason.className = 'tpb-error';
+                line.append(reason);
+                if (file.detail) line.append(node('small',file.detail));
+            } else {
+                const count = file.individual_pages == null ? 'Individual copy: not readable' :
+                    'Individual copy: ' + file.individual_pages + ' pages';
+                line.append(node('small',count + ' · Verified TPB: ' + file.tpb_pages + ' pages'));
+                const warning = node('p',file.status === 'unverified' ?
+                    'The individual copy could not be verified: ' + (file.detail || file.reason) +
+                    '. Its contents are unknown. Disassembly will restore the TPB version only.' :
+                    file.status === 'different' ?
+                    'Pages differ. Disassembly will restore the TPB version only.' :
+                    'Identical pages in the verified TPB.');
+                if (file.status !== 'identical') warning.className = 'tpb-error';
+                line.append(warning);
+                const label = node('label','');
+                label.className = 'tpb-retire-choice';
+                const check = node('input','');
+                check.type = 'checkbox';
+                check.checked = session.selected.has(file.file_id);
+                check.onchange = () => {
+                    if (check.checked) session.selected.add(file.file_id);
+                    else session.selected.delete(file.file_id);
+                    setCount();
+                };
+                label.append(check,node('span', (file.status === 'unverified' ?
+                    'I understand the unreadable copy may contain different pages; permanently delete ' :
+                    'Permanently delete individual copy of ') + file.label));
+                line.append(label);
+            }
+            panel.append(line);
+        }
+        if (session.error) {
+            const error = node('p',session.error);
+            error.className = 'tpb-error';
+            panel.append(error);
+        }
+        const controls = node('div','');
+        controls.className = 'tpb-row';
+        controls.append(selectedCount,cancel,submit);
+        panel.append(controls);
+        setCount();
+        return panel;
+    }
+
+    async function submitRetained(book, session) {
+        if (retireSessions.get(book.id) !== session || session.phase !== 'review') return;
+        const approvals = session.files.filter(f => f.token && f.status !== 'blocked' &&
+            session.selected.has(f.file_id)).map(f => ({
+                file_id:f.file_id,token:f.token,...(f.status === 'unverified' ? {allow_unverified:true} : {})
+            }));
+        if (!approvals.length) return;
+        session.phase = 'submitting';
+        session.version++;
+        refreshRetireCard();
+        try {
+            await sendAPI('POST',base + '/' + book.id + '/retire',apiKey,{}, {approvals});
+        } catch (error) {
+            session.phase = 'review';
+            session.error = await retireError(error);
+            session.version++;
+            refreshRetireCard();
             return;
         }
-        await sendAPI('POST', endpoint, apiKey, {}, {approvals});
-        message.textContent = 'Finalizing ' + approvals.length + ' reviewed issue file(s)…';
-        await shelf();
+        session.phase = 'queued';
+        session.version++;
+        refreshRetireCard();
+        try { await shelf(); }
+        catch (error) {
+            if (retireSessions.get(book.id) === session) {
+                session.error = await retireError(error);
+                session.version++;
+                refreshRetireCard();
+                scheduleShelf(2500);
+            }
+        }
     }
 
 	async function start(path) {
@@ -599,14 +743,19 @@ function setupTPBs(parent, apiKey, initialShelf) {
             coverSession.result?.notices, coverBatch?.index, coverBatch?.total]);
     }
 
-    function reconcile(books) {
+    function reconcile(books, fromServer = true) {
         const container = el('books');
         const ids = new Set(books.map(b => b.id));
         for (const [id, saved] of mounted) {
-            if (!ids.has(id)) { saved.entry.remove(); mounted.delete(id); }
+            if (!ids.has(id)) { saved.entry.remove(); mounted.delete(id); retireSessions.delete(id); }
         }
         let position = [...container.children].find(e => !e.classList.contains('tpb-placed-issue')) || null;
         for (const book of books) {
+            const session = retireSessions.get(book.id);
+            if (fromServer && session?.phase === 'queued' && book.job?.action === 'retire')
+                retireSessions.delete(book.id);
+            const retire = retireSessions.has(book.id) ? retireSessions.get(book.id) : null;
+            const retireKey = retire ? retire.phase + ':' + retire.version : '';
             const key = JSON.stringify({
                 ...book,
                 cover: coverKey(book),
@@ -615,7 +764,7 @@ function setupTPBs(parent, apiKey, initialShelf) {
             });
             const cover = coverKey(book), review = reviewKey(book);
             let saved = mounted.get(book.id);
-            if (!saved || saved.key !== key || saved.review !== review) {
+            if (!saved || saved.key !== key || saved.review !== review || saved.retire !== retireKey) {
                 const next = card(book);
                 if (!saved) {
                     saved = {entry: next};
@@ -642,13 +791,20 @@ function setupTPBs(parent, apiKey, initialShelf) {
                         else if (newReview) oldHeading.after(newReview);
                         else oldReview?.remove();
                     }
+                    const oldRetire = previous.querySelector('.tpb-retire-review');
+                    const newRetire = next.querySelector('.tpb-retire-review');
+                    if (saved.retire !== retireKey) {
+                        if (oldRetire && newRetire) oldRetire.replaceWith(newRetire);
+                        else if (newRetire) oldHeading.after(newRetire);
+                        else oldRetire?.remove();
+                    }
                     const oldList = previous.querySelector('.tpb-collected');
                     const newList = next.querySelector('.tpb-collected');
                     if (oldList && newList) oldList.replaceWith(newList);
                     else if (newList) previous.append(newList);
                     else oldList?.remove();
                 }
-                Object.assign(saved, {key, cover, review});
+                Object.assign(saved, {key, cover, review, retire:retireKey});
             }
             if (book.job && ['queued', 'running'].includes(book.job.status)) {
                 const progress = saved.entry.querySelector('progress');

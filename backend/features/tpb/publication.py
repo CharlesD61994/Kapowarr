@@ -8,6 +8,7 @@ import json
 import os
 import re
 import shutil
+from dataclasses import dataclass
 from pathlib import Path
 from zipfile import BadZipFile, ZipFile
 
@@ -263,6 +264,63 @@ def _single_association(db, row):
             and not db.execute('SELECT 1 FROM tpb_publications WHERE path=?', (row['filepath'],)).fetchone())
 
 
+@dataclass(frozen=True)
+class RetainedFingerprint:
+    path: Path
+    root: Path
+    version: list
+    sha: str
+
+
+def _unreadable_fingerprint(path, root, final):
+    """Do not infer issue contents. Pin and hash an exclusive, local comic file.
+
+    Fail closed for filesystem hazards and recognizable indexed collections,
+    even if the normal archive inspector rejected one of their members.
+    """
+    if (path.suffix.lower() not in archive.SOURCE_SUFFIXES
+            or path.stat().st_nlink != 1):
+        raise ValueError('Unsupported filename or shared physical file')
+    version = archive.stamp(path)
+    if version[2] > archive.MAX_BYTES:
+        raise ValueError('File exceeds the verification size limit')
+    with archive._open_library_file(path, root) as handle:
+        sha = archive.checksum(handle)
+        if sha == final.sha:
+            raise ValueError('File is another copy of the assembled TPB')
+        try:
+            with ZipFile(handle) as zipped:
+                if any(Path(name).name.casefold() == archive.INDEX.casefold()
+                       for name in zipped.namelist()):
+                    raise ValueError('Indexed collection')
+        except BadZipFile:
+            # RAR/7z may have been rejected by the page reader because of
+            # an unsupported sidecar. Check available headers for an index.
+            handle.seek(0)
+            magic = handle.read(8)
+            handle.seek(0)
+            if magic.startswith((archive.RAR4, archive.RAR5, archive.SEVEN_ZIP)):
+                try:
+                    from libarchive import stream_reader
+                    from libarchive.exception import ArchiveError
+                except ImportError:
+                    pass
+                else:
+                    try:
+                        with stream_reader(handle, filter_name='none') as incoming:
+                            for n, member in enumerate(incoming, 1):
+                                if n > archive.MAX_PAGES + 1000:
+                                    raise ValueError('Too many archive members')
+                                if Path(member.pathname).name.casefold() == archive.INDEX.casefold():
+                                    raise ValueError('Indexed collection')
+                    except ArchiveError:
+                        # Contents remain unknown: require explicit approval.
+                        pass
+    if archive.stamp(path) != version:
+        raise ValueError('File changed during review')
+    return RetainedFingerprint(path, root, version, sha)
+
+
 def _retained_review(db, book, final, row):
     path = Path(row['filepath'])
     cv = row['cv']
@@ -270,27 +328,41 @@ def _retained_review(db, book, final, row):
                 label=f"{row['series_title']} ({row['year'] or '–'}) #{row['issue_number']}",
                 title=row['issue_title'] or '', status='blocked')
     if not _single_association(db, row):
-        return dict(info, reason='Shared file'), None
+        return dict(info, reason='Shared file', detail='Linked to another issue or a series-level file'), None
     try:
         own_folder, own_root = _folder(db, row['volume_id'])
         path.relative_to(own_folder)
-        # Do not permit removing an archive that might itself contain multiple issues.
+        archive.stamp(path)
+        if path.stat().st_nlink != 1:
+            return dict(info, reason='Shared physical file'), None
+    except (OSError, ValueError):
+        return dict(info, reason='Unsafe file or outside its series folder'), None
+    entry = final.entries[cv]
+    b = [p['sha256'] for p in entry['pages']]
+    info['tpb_pages'] = len(b)
+    try:
         current = archive.inspect_source(path, own_root, cv=cv)
         if current.indexed:
             return dict(info, reason='Indexed collection'), None
-    except (OSError, ValueError, RuntimeError, BadZipFile, KeyError, TypeError, IndexError, SyntaxError):
-        return dict(info, reason='Unsafe, unreadable or unsupported issue archive'), None
-    entry = final.entries[cv]
-    a = [p['sha256'] for p in current.entries[cv]['pages']]
-    b = [p['sha256'] for p in entry['pages']]
-    # The review token represents the specific version the user saw: native
-    # association, individual bytes/stat, and the actual verified TPB/revision.
-    # It is not an authorization bypass; execution verifies all these again.
+    except (OSError, ValueError, RuntimeError, BadZipFile, KeyError, TypeError, IndexError, SyntaxError) as exc:
+        detail = str(exc)[:180] if type(exc) is ValueError else type(exc).__name__
+        try:
+            current = _unreadable_fingerprint(path, own_root, final)
+        except (OSError, ValueError, RuntimeError, BadZipFile, KeyError, TypeError, IndexError, SyntaxError) as failure:
+            return dict(info, reason='Protected file',
+                        detail=str(failure)[:180] if type(failure) is ValueError else type(failure).__name__), None
+        status = 'unverified'
+        info.update(reason='Individual archive could not be verified', detail=detail, individual_pages=None)
+    else:
+        a = [p['sha256'] for p in current.entries[cv]['pages']]
+        status = 'identical' if a == b else 'different'
+        info['individual_pages'] = len(a)
+    # Bind the review to the native association, exact individual bytes/stat,
+    # actual verified TPB/revision and the level of confirmation required.
     token = hashlib.sha256(json.dumps([book['id'],book['revision'],final.sha,
-        row['file_id'],row['issue_id'],cv,row['filepath'],current.sha,current.version],
+        row['file_id'],row['issue_id'],cv,row['filepath'],current.sha,current.version,status],
         separators=(',', ':')).encode()).hexdigest()
-    return dict(info, status='identical' if a == b else 'different',
-                individual_pages=len(a), tpb_pages=len(b), token=token), current
+    return dict(info, status=status, token=token), current
 
 
 def review_retained(db, book):
@@ -312,6 +384,8 @@ def retire_confirmed(db, book, approvals, progress):
         info, current = _retained_review(db, book, final, row)
         if current is None or info.get('token') != approval['token']:
             raise ValueError('Issue file changed or is unsafe; review again')
+        if info['status'] == 'unverified' and approval.get('allow_unverified') is not True:
+            raise ValueError('Explicit approval of the unreadable individual copy is required')
         prepared.append((row, current))
     for index, (row, current) in enumerate(prepared, 1):
         db.execute('BEGIN IMMEDIATE')
@@ -328,7 +402,8 @@ def retire_confirmed(db, book, approvals, progress):
                 (row['file_id'],row['issue_id'],book['id'],book['revision'])).fetchone()
             if (not links or tuple(links) != (row['filepath'],row['cv'],row['volume_id'])
                     or not _single_association(db, row)
-                    or archive.stamp(current.path) != current.version):
+                    or archive.stamp(current.path) != current.version
+                    or current.path.stat().st_nlink != 1):
                 raise ValueError('Issue file changed or became shared; review again')
             folder, root = _folder(db, row['volume_id'])
             current.path.relative_to(folder)
