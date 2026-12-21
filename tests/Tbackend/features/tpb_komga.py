@@ -3,7 +3,7 @@ from zoneinfo import ZoneInfo
 from unittest.mock import patch, Mock
 
 from backend.features.tpb import komga
-from backend.features.tasks import schedule_next
+from backend.features.tasks import TASK_INTERVALS, insert_task_intervals, schedule_next
 from Tbackend.features.tpb_library import LibraryFixture
 
 
@@ -67,10 +67,41 @@ class KomgaTests(LibraryFixture):
 
     def test_weekly_schedule_quebec(self):
         tz = ZoneInfo('America/Toronto')
-        schedule = '0 0,3,6,9,12,15,18,21 * * 3'
+        schedule = TASK_INTERVALS['wednesday_refresh']
         for date in (datetime(2026,12,22,23,59,tzinfo=tz), datetime(2026,7,21,23,59,tzinfo=tz)):
             next_run = datetime.fromtimestamp(schedule_next('wednesday_refresh', schedule, date), tz)
             self.assertEqual((next_run.weekday(), next_run.hour), (2,0))
+            current = next_run
+            for hour in range(1,24):
+                current = datetime.fromtimestamp(schedule_next('wednesday_refresh', schedule, current), tz)
+                self.assertEqual((current.weekday(), current.hour, current.minute), (2,hour,0))
+            following = datetime.fromtimestamp(schedule_next('wednesday_refresh', schedule, current), tz)
+            self.assertEqual((following.weekday(), following.hour), (2,0))
+            self.assertEqual((following.date() - current.date()).days, 7)
+
+    def test_tpb_watch_three_daily_runs_quebec(self):
+        tz = ZoneInfo('America/Toronto')
+        for month in (7,12):
+            now = datetime(2026,month,21,23,59,tzinfo=tz)
+            for day, hour in ((22,0),(22,8),(22,16),(23,0)):
+                now = datetime.fromtimestamp(schedule_next('tpb_watch', TASK_INTERVALS['tpb_watch'], now), tz)
+                self.assertEqual((now.day, now.hour, now.minute), (day,hour,15))
+
+    def test_upgrade_old_schedules_without_overwriting_custom(self):
+        old = [('wednesday_refresh','0 0,3,6,9,12,15,18,21 * * 3',1),
+               ('tpb_watch','15,45 * * * *',1),
+               ('update_all','30 12 * * *',100)]
+        self.db.executemany('INSERT INTO task_intervals VALUES (?,?,?)', old)
+        with patch('backend.features.tasks.get_db', return_value=self.db):
+            insert_task_intervals()
+            rows = {r[0]: (r[1],r[2]) for r in self.db.execute('SELECT * FROM task_intervals')}
+            for key in ('wednesday_refresh','tpb_watch'):
+                self.assertEqual(rows[key][0], TASK_INTERVALS[key])
+                self.assertGreater(rows[key][1],1)
+            self.assertEqual(rows['update_all'], ('30 12 * * *',100))
+            self.db.execute("UPDATE task_intervals SET schedule='0 12 * * *',next_run=123 WHERE task_name='tpb_watch'")
+            insert_task_intervals()
+            self.assertEqual(tuple(self.db.execute("SELECT schedule,next_run FROM task_intervals WHERE task_name='tpb_watch'").fetchone()), ('0 12 * * *',123))
 
     def test_position_changes_sort_but_not_issue_number(self):
         path = self.paths[0].parent / '25.cbz'

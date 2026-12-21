@@ -33,9 +33,9 @@ if TYPE_CHECKING:
 TASK_INTERVALS = {
     # Note: If there are tasks that should be run at the same time,
     #   but per se after each other, put them in that order in the dict.
-    'wednesday_refresh': '0 0,3,6,9,12,15,18,21 * * 3',
+    'wednesday_refresh': '0 * * * 3',
     'komga_sync': '*/5 * * * *',
-    'tpb_watch': '15,45 * * * *',
+    'tpb_watch': '15 0,8,16 * * *',
     'update_all': '0 * * * *', # every hour at minute 0
     'backup_db': '0 0 * * 1', # every Monday at 00:00
     'rss_sync': '0,30 * * * *' # every half hour
@@ -43,7 +43,7 @@ TASK_INTERVALS = {
 
 
 def schedule_next(identifier, schedule, now=None):
-    if identifier == 'wednesday_refresh':
+    if identifier in ('wednesday_refresh', 'tpb_watch'):
         return round(Cron(schedule).schedule(now or datetime.now(ZoneInfo('America/Toronto'))).next().timestamp())
     return get_schedules_next_run(schedule)
 
@@ -421,8 +421,19 @@ class TaskHandler(metaclass=Singleton):
 
 
 def insert_task_intervals() -> None:
-    "Fill the database table for task intervals"
-    get_db().executemany(
+    "Fill the database table for task intervals and upgrade legacy defaults."
+    db = get_db()
+    # Existing installations store schedules in SQLite. Update only the old
+    # built-in defaults, preserving schedules customized in the task planner.
+    for task_name, previous in (
+            ('wednesday_refresh', '0 0,3,6,9,12,15,18,21 * * 3'),
+            ('tpb_watch', '15,45 * * * *')):
+        schedule = TASK_INTERVALS[task_name]
+        db.execute(
+            "UPDATE task_intervals SET schedule=?, next_run=? WHERE task_name=? AND schedule=?",
+            (schedule, schedule_next(task_name, schedule), task_name, previous)
+        )
+    db.executemany(
         """
         INSERT OR IGNORE INTO task_intervals
         VALUES (?, ?, ?);

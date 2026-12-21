@@ -7,7 +7,7 @@
 {% endblock %}
 {% block js %}
 	<script src="{{ url_for('static', filename='js/window.js') }}" defer></script>
-	<script src="{{ url_for('static', filename='js/tasks.js') }}" defer></script>
+	<script src="{{ url_for('static', filename='js/tasks.js', v='tpb-schedule-1') }}" defer></script>
 {% endblock %}
 
 {% block pre_build_rows %}
@@ -39,6 +39,8 @@
 							<option value="0,30 * * * *">Every half hour</option>
 							<option value="0 * * * *">Every hour</option>
 							<option value="0 0 * * *">Once per day</option>
+							<option value="15 0,8,16 * * *">Three times per day (00:15, 08:15, 16:15)</option>
+							<option value="0 * * * 3">Every hour on Wednesdays</option>
 							<option value="0 0 * * 1">Once per week</option>
 							<option value="">Custom schedule</option>
 						</select>
@@ -99,3 +101,4 @@
 	</div>
 </main>
 {% endblock main %}
+

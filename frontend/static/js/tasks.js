@@ -24,7 +24,9 @@ const scheduleDescriptions = {
 	'0 * * * *': 'Every hour',
 	'0 0 * * *': 'Once per day',
 	'0 0 * * 1': 'Once per week',
-	'0,30 * * * *': 'Every half hour'
+	'0,30 * * * *': 'Every half hour',
+	'15 0,8,16 * * *': 'Three times per day (00:15, 08:15, 16:15)',
+	'0 * * * 3': 'Every hour on Wednesdays'
 };
 
 function convertTime(epoch, future) {
@@ -188,3 +190,4 @@ usingApiKey()
 		submitScheduleEditor(api_key);
 	};
 });
+
