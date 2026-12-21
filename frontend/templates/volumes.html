@@ -1,6 +1,8 @@
 {% extends "base.html" %}
 {% from "base.html" import icon_button %}
 {% block title %}Volumes{% endblock %}
+{% block page_class %} edge-header-page library-page{% endblock %}
+{% block viewport_options %}, viewport-fit=cover{% endblock %}
 {% block css %}
 	<link rel="stylesheet" href="{{ url_for('static', filename='css/volumes.css') }}">
 {% endblock %}

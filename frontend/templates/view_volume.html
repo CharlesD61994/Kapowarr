@@ -1,15 +1,84 @@
 {% extends "base.html" %}
 {% from "base.html" import icon_button, window, loading_window %}
 {% block title %}Volume{% endblock %}
+{% block page_class %} edge-header-page volume-page{% endblock %}
+{% block viewport_options %}, viewport-fit=cover{% endblock %}
 {% block css %}
 	<link rel="stylesheet" href="{{ url_for('static', filename='css/window.css') }}">
-	<link rel="stylesheet" href="{{ url_for('static', filename='css/view_volume.css') }}">
-	<link rel="stylesheet" href="{{ url_for('static', filename='css/tpb.css', v='tpb-future-boundaries-1') }}">
+	<link rel="stylesheet" href="{{ url_for('static', filename='css/view_volume.css', v='compact-series-header-1') }}">
+	<link rel="stylesheet" href="{{ url_for('static', filename='css/tpb.css', v='compact-series-header-1') }}">
 {% endblock %}
 {% block js %}
 	<script src="{{ url_for('static', filename='js/tpb.js', v='tpb-future-boundaries-1') }}" defer></script>
 	<script src="{{ url_for('static', filename='js/window.js') }}" defer></script>
-	<script src="{{ url_for('static', filename='js/view_volume.js', v='issue-monitoring-1') }}" defer></script>
+	<script src="{{ url_for('static', filename='js/view_volume.js', v='compact-series-header-1') }}" defer></script>
+{% endblock %}
+
+{% block right_side_header %}
+	<section class="volume-header-actions" aria-label="Series actions">
+		{{ icon_button(
+			"refresh-button",
+			"Trigger a 'refresh and scan' for the volume",
+			"refresh.svg",
+			"Refresh & Scan"
+		) }}
+		{{ icon_button(
+			"autosearch-button",
+			"Start searching for all monitored issues in the volume",
+			"search.svg",
+			"Search Monitored"
+		) }}
+		{{ icon_button(
+			"manualsearch-button",
+			"Start a manual search for all issues in the volume",
+			"manual_search.svg",
+			"Manual Search"
+		) }}
+		<details class="volume-more-menu" id="volume-more-menu">
+			<summary title="More series actions">
+				<span class="volume-more-icon" aria-hidden="true"><i></i><i></i><i></i></span>
+				<span>More</span>
+			</summary>
+			<div class="volume-more-content icon-text-color">
+				{{ icon_button(
+					"rename-button",
+					"Preview how the files of the volume will be renamed",
+					"rename.svg",
+					"Preview Rename"
+				) }}
+				{{ icon_button(
+					"convert-button",
+					"Preview how the files of the volume will be converted to a different format",
+					"convert.svg",
+					"Preview Convert"
+				) }}
+				{{ icon_button(
+					"manage-button",
+					"Change the mapping of files to issues or the volume",
+					"manage_files.svg",
+					"Manage Issues"
+				) }}
+				{{ icon_button(
+					"files-button",
+					"View the general files of the volume",
+					"files.svg",
+					"General Files"
+				) }}
+				{{ icon_button(
+					"edit-button",
+					"Edit the volume",
+					"edit.svg",
+					"Edit"
+				) }}
+				{{ icon_button(
+					"delete-button",
+					"Delete the volume",
+					"delete.svg",
+					"Delete"
+				) }}
+			</div>
+		</details>
+	</section>
 {% endblock %}
 
 {% block pre_build_rows %}
@@ -359,64 +428,7 @@
 		<h2>Loading...</h2>
 	</div>
 	<main class="hidden">
-		<section class="tool-bar-container" aria-label="Tool bar">
-			<div class="tool-bar">
-				{{ icon_button(
-					"refresh-button",
-					"Trigger a 'refresh and scan' for the volume",
-					"refresh.svg",
-					"Refresh & Scan"
-				) }}
-				{{ icon_button(
-					"autosearch-button",
-					"Start searching for all monitored issues in the volume",
-					"search.svg",
-					"Search Monitored"
-				) }}
-				{{ icon_button(
-					"manualsearch-button",
-					"Start a manual search for all issues in the volume",
-					"manual_search.svg",
-					"Manual Search"
-				) }}
-				{{ icon_button(
-					"rename-button",
-					"Preview how the files of the volume will be renamed",
-					"rename.svg",
-					"Preview Rename"
-				) }}
-				{{ icon_button(
-					"convert-button",
-					"Preview how the files of the volume will be converted to a different format",
-					"convert.svg",
-					"Preview Convert"
-				) }}
-				{{ icon_button(
-					"manage-button",
-					"Change the mapping of files to issues or the volume",
-					"manage_files.svg",
-					"Manage Issues"
-				) }}
-				{{ icon_button(
-					"files-button",
-					"View the general files of the volume",
-					"files.svg",
-					"General Files"
-				) }}
-				{{ icon_button(
-					"edit-button",
-					"Edit the volume",
-					"edit.svg",
-					"Edit"
-				) }}
-				{{ icon_button(
-					"delete-button",
-					"Delete the volume",
-					"delete.svg",
-					"Delete"
-				) }}
-			</div>
-		</section>
+
 		<div id="volume-content">
 			<div class="volume-mobile-description-container">
 				<div class="volume-info">

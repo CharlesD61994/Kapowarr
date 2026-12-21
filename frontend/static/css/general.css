@@ -149,6 +149,7 @@ noscript {
 
 :root:not(.dark-mode) :where(
 	.icon-dark-color,
+	.volume-header-actions > button,
 	.icon-text-color,
 	.window > section > .window-header,
 	#toggle-nav
@@ -169,6 +170,7 @@ noscript {
 
 :root.dark-mode :where(
 	.icon-dark-color,
+	.volume-header-actions > button,
 	#toggle-nav
 ) img {
 	/* Equal to --gray-color */
@@ -519,4 +521,20 @@ main > *:not(.tool-bar-container) {
 	.tool-bar > * {
 		width: 3.5rem;
 	}
+}
+
+
+/* Edge-to-edge yellow status area on the library and individual volume pages.
+   Other screens retain the original viewport and header dimensions. */
+:root.edge-header-page {
+    --header-row-height: 65px;
+    --header-height: calc(var(--header-row-height) + env(safe-area-inset-top, 0px));
+    background: linear-gradient(to bottom, var(--header-background-color) var(--header-height),
+        var(--background-color) var(--header-height));
+}
+:root.edge-header-page body > header {
+    flex: 0 0 var(--header-height);
+    padding-top: calc(.5rem + env(safe-area-inset-top, 0px));
+    padding-left: max(.5rem, env(safe-area-inset-left, 0px));
+    padding-right: max(.5rem, env(safe-area-inset-right, 0px));
 }

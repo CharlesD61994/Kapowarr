@@ -149,6 +149,44 @@ def smoke(browser, width):
             'visible' if width <= 720 else 'auto')
         assert page.locator('#issues-list tr[data-id="1"]').is_visible()
         assert page.eval_on_selector('#issues-list tr[data-id="3"]', 'el => getComputedStyle(el).display') == 'grid'
+        # The new series header contains all original actions, without a second
+        # gray toolbar. The three primary actions and More fit on mobile.
+        header = page.locator('header')
+        assert 'viewport-fit=cover' in page.locator('meta[name="viewport"]').get_attribute('content')
+        assert page.locator('main > .tool-bar-container').count() == 0
+        assert header.evaluate('el => el.scrollWidth <= el.clientWidth')
+        for button_id, label in [
+            ('refresh-button', 'Refresh & Scan'), ('autosearch-button', 'Search Monitored'),
+            ('manualsearch-button', 'Manual Search')
+        ]:
+            expect(header.locator('#' + button_id)).to_be_visible()
+            expect(header.locator('#' + button_id)).to_have_text(label)
+        more = header.locator('#volume-more-menu summary')
+        more.click()
+        menu = header.locator('.volume-more-content')
+        for button_id, label in [
+            ('rename-button', 'Preview Rename'), ('convert-button', 'Preview Convert'),
+            ('manage-button', 'Manage Issues'), ('files-button', 'General Files'),
+            ('edit-button', 'Edit'), ('delete-button', 'Delete')
+        ]:
+            expect(menu.locator('#' + button_id)).to_be_visible()
+            expect(menu.locator('#' + button_id)).to_have_text(label)
+        assert menu.evaluate('el => el.getBoundingClientRect().left >= 0 && el.getBoundingClientRect().right <= innerWidth')
+        page.keyboard.press('Escape')
+        expect(menu).not_to_be_visible()
+        more.click()
+        menu.locator('#files-button').click()
+        expect(page.locator('#files-window')).to_be_visible()
+        expect(menu).not_to_be_visible()
+        page.keyboard.press('Escape')
+        more.click()
+        menu.locator('#delete-button').click()
+        expect(page.locator('#delete-window')).to_be_visible()
+        expect(menu).not_to_be_visible()
+        page.keyboard.press('Escape')
+        more.click()
+        page.locator('.volume-title-monitored h2').click()
+        expect(menu).not_to_be_visible()
         native = page.locator('#issues-list tr[data-id="3"]')
         native.locator('.issue-menu summary').click()
         assert native.get_by_role('button', name='Manually search for this issue').is_visible()
@@ -445,16 +483,26 @@ def smoke(browser, width):
             page.evaluate('window.scrollTo(0, document.scrollingElement.scrollHeight)')
             assert page.evaluate('window.scrollY') > 0
             assert abs(page.eval_on_selector('header', 'el => el.getBoundingClientRect().top')) < 2
-            assert page.eval_on_selector('.tool-bar-container', """
-                el => Math.abs(el.getBoundingClientRect().top -
-                    document.querySelector('header').getBoundingClientRect().bottom) < 2
-            """)
+            assert page.locator('main > .tool-bar-container').count() == 0
+            assert header.locator('#refresh-button').is_visible()
+            more.click()
+            expect(menu).to_be_visible()
+            page.keyboard.press('Escape')
             page.set_viewport_size({'width': width, 'height': 844})
             page.evaluate('window.scrollTo(0, 0)')
         # Dark mode remains themed without changing cover colors.
         page.evaluate("document.documentElement.classList.add('dark-mode')")
         assert page.eval_on_selector('#tpb-panel', 'el => el.scrollWidth <= el.clientWidth')
         assert not errors, errors
+        # Library keeps the native search and gray toolbar, but has the same
+        # edge-to-edge yellow header and safe-area viewport.
+        page.goto('http://fixture.test/')
+        expect(page.locator('#search-container')).to_be_visible()
+        expect(page.locator('main .tool-bar-container')).to_be_visible()
+        assert 'viewport-fit=cover' in page.locator('meta[name="viewport"]').get_attribute('content')
+        assert page.locator('html').evaluate("el => el.classList.contains('edge-header-page')")
+        assert page.locator('header').evaluate("el => getComputedStyle(el).backgroundColor") == 'rgb(235, 199, 0)'
+        assert page.locator('header').evaluate('el => el.scrollWidth <= el.clientWidth')
         print('Passed', width)
         page.close()
 

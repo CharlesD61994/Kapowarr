@@ -259,6 +259,26 @@ document.addEventListener('keydown', event => {
 	}
 });
 
+// Secondary series actions keep their original handlers, but their menu
+// closes immediately when a command is selected or the user dismisses it.
+const volumeMoreMenu = document.querySelector('#volume-more-menu');
+volumeMoreMenu.addEventListener('click', event => {
+    if (event.target.closest('.volume-more-content button')) {
+        volumeMoreMenu.open = false;
+    }
+});
+document.addEventListener('click', event => {
+    if (volumeMoreMenu.open && !volumeMoreMenu.contains(event.target)) {
+        volumeMoreMenu.open = false;
+    }
+});
+document.addEventListener('keydown', event => {
+    if (event.key === 'Escape' && volumeMoreMenu.open) {
+        volumeMoreMenu.open = false;
+        volumeMoreMenu.querySelector('summary').focus();
+    }
+});
+
 function fillPage(data, api_key) {
 	if (data.special_version_locked)
 		ViewEls.vol_edit.special_version.value = data.special_version || '';

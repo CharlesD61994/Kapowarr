@@ -423,7 +423,7 @@
         min-height: 100svh;
         overflow: visible;
     }
-    body:has(#volume-content) > header {
+    :root.volume-page body > header {
         flex: 0 0 var(--header-height);
         position: sticky;
         top: 0;
@@ -445,11 +445,6 @@
     }
     .loading-container > main {
         display: block;
-    }
-    .loading-container > main > .tool-bar-container {
-        position: sticky;
-        top: var(--header-height);
-        z-index: 2;
     }
     .loading-container > main > #volume-content {
         display: block;
