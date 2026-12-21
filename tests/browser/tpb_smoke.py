@@ -342,9 +342,15 @@ def smoke(browser, width):
         check.check()
         expect(review.get_by_role('button',name='Remove selected copies')).to_be_enabled()
         review.get_by_role('button',name='Remove selected copies').click()
-        event.get_by_text('Finalized · no duplicate individual files remain').wait_for()
+        notice = event.get_by_text('Finalized · no duplicate individual files remain')
+        expect(notice).to_be_visible()
         assert not alternate.exists()
         assert event.get_by_role('link', name='Download TPB').is_visible()
+        expect(notice).not_to_be_visible(timeout=10000)
+        expect(event.get_by_text('Assembled', exact=True)).to_be_visible()
+        page.reload()
+        expect(event.get_by_role('link', name='Download TPB')).to_be_visible()
+        expect(notice).not_to_be_visible()
         # Test the native search button using exact resolved issue identities only.
         missing = dict(title='Uncollected crossover', issues=[
             {'comicvine_id': 501}, {'comicvine_id': 504}])

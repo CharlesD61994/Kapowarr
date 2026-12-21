@@ -26,6 +26,8 @@ function setupTPBs(parent, apiKey, initialShelf) {
 	let coverBatch = null;
 	const mounted = new Map();
     const retireSessions = new Map();
+    const pendingFinalizations = new Map();
+    const finalizationNotices = new Map();
 	let activeSearches = new Set();
 	let shelfGeneration = 0;
 	let refresh;
@@ -373,8 +375,11 @@ function setupTPBs(parent, apiKey, initialShelf) {
 		info.append(status);
         if (assembled && build.retained) info.append(node('small',
             build.retained + ' original file(s) retained · finalize to verify duplicates'));
-        else if (assembled && ['publish','retire'].includes(job?.action) && job.status === 'done')
-            info.append(node('small', 'Finalized · no duplicate individual files remain'));
+        else if (!preview && assembled && finalizationNotices.has(book.id)) {
+            const notice = node('small', 'Finalized · no duplicate individual files remain');
+            notice.setAttribute('role', 'status');
+            info.append(notice);
+        }
         if (book.missing_extras) {
             const extras = node('p', 'Review the extra issues below before assembling.');
             extras.className = 'tpb-error';
@@ -702,6 +707,7 @@ function setupTPBs(parent, apiKey, initialShelf) {
             refreshRetireCard();
             return;
         }
+        pendingFinalizations.set(book.id, 'retire');
         session.phase = 'queued';
         session.version++;
         refreshRetireCard();
@@ -719,7 +725,10 @@ function setupTPBs(parent, apiKey, initialShelf) {
 	async function start(path) {
 		const response = await sendAPI('POST', base + path, apiKey);
         const {result} = await response.json();
-        if (path.endsWith('/publish')) message.textContent = 'Verifying TPB and retiring duplicate originals…';
+        if (path.endsWith('/publish')) {
+            for (const id of result.queued || []) pendingFinalizations.set(id, 'publish');
+            message.textContent = 'Verifying TPB and retiring duplicate originals…';
+        }
         await shelf();
         if (path === '/assemble') message.textContent = result.queued.length + ' TPBs queued' +
             (result.skipped?.length ? ' · ' + result.skipped.map(b => b.title + ': ' + b.reason).join(' · ') : '');
@@ -743,14 +752,49 @@ function setupTPBs(parent, apiKey, initialShelf) {
             coverSession.result?.notices, coverBatch?.index, coverBatch?.total]);
     }
 
+    function clearFinalizationNotice(id) {
+        clearTimeout(finalizationNotices.get(id));
+        finalizationNotices.delete(id);
+    }
+
+    function updateFinalizationNotice(book) {
+        const requested = pendingFinalizations.get(book.id);
+        const job = book.job;
+        if (requested && job?.action === requested && !['queued','running'].includes(job.status)) {
+            pendingFinalizations.delete(book.id);
+            if (job.status === 'done' && !job.error && book.build?.verified &&
+                    book.build.published && !book.build.retained && !book.build.recovered.length) {
+                clearFinalizationNotice(book.id);
+                // A receipt for this explicit action, not a persistent job-history label.
+                // Do not replay on visit/reload or on unattended jobs.
+                finalizationNotices.set(book.id, setTimeout(() => {
+                    finalizationNotices.delete(book.id);
+                    reconcile(shelfBooks, false);
+                }, 6000));
+            }
+        }
+        if (finalizationNotices.has(book.id) && (!book.build?.verified ||
+                !book.build.published || book.build.retained || book.build.recovered.length ||
+                job?.error || ['queued','running'].includes(job?.status))) {
+            clearFinalizationNotice(book.id);
+        }
+    }
+
     function reconcile(books, fromServer = true) {
         const container = el('books');
         const ids = new Set(books.map(b => b.id));
         for (const [id, saved] of mounted) {
-            if (!ids.has(id)) { saved.entry.remove(); mounted.delete(id); retireSessions.delete(id); }
+            if (!ids.has(id)) {
+                saved.entry.remove();
+                mounted.delete(id);
+                retireSessions.delete(id);
+                pendingFinalizations.delete(id);
+                clearFinalizationNotice(id);
+            }
         }
         let position = [...container.children].find(e => !e.classList.contains('tpb-placed-issue')) || null;
         for (const book of books) {
+            if (fromServer) updateFinalizationNotice(book);
             const session = retireSessions.get(book.id);
             if (fromServer && session?.phase === 'queued' && book.job?.action === 'retire')
                 retireSessions.delete(book.id);
@@ -760,7 +804,8 @@ function setupTPBs(parent, apiKey, initialShelf) {
                 ...book,
                 cover: coverKey(book),
                 job: book.job && {...book.job, progress: 0, total: 0},
-                searches: displayIssues(book).filter(isSearching).map(searchKey)
+                searches: displayIssues(book).filter(isSearching).map(searchKey),
+                finalizationNotice: finalizationNotices.has(book.id)
             });
             const cover = coverKey(book), review = reviewKey(book);
             let saved = mounted.get(book.id);
