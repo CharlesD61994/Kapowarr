@@ -26,6 +26,34 @@ def issue_kind(series: str, number: str, special: Optional[str]) -> str:
     return marker[1].lower() if marker else 'issue'
 
 
+COLLECTION_LABEL = re.compile(
+    r'\b(tpb|trade paperback|omnibus|hard[ -]?cover|hc|compendium|collection|'
+    r'collected|vol(ume)?\.?\s*(\d+|one|two|three))\b', re.I)
+COLLECTION_DESCRIPTION = re.compile(
+    r'\b(collects|collecting|reprints|reprinting|trade paperback)\b', re.I)
+
+
+def volume_kind(db, volume_id: int, series: str, number: str,
+                special: Optional[str]) -> str:
+    """Native Kapowarr labels any older one-issue run 'tpb', which also catches
+    real one-shots (e.g. "TMNT: Alpha"). Treat those as individual issues unless
+    the metadata says it is a collection or the user locked that choice."""
+    kind = issue_kind(series, number, special)
+    if kind != 'tpb':
+        return kind
+    description, locked = db.execute(
+        'SELECT description, special_version_locked FROM volumes WHERE id=?',
+        (volume_id,)).fetchone()
+    titles = [r[0] for r in db.execute(
+        'SELECT title FROM issues WHERE volume_id=? LIMIT 2', (volume_id,)).fetchall()]
+    if (locked or len(titles) != 1
+            or COLLECTION_LABEL.search(series)
+            or COLLECTION_LABEL.search(titles[0] or '')
+            or COLLECTION_DESCRIPTION.search(description or '')):
+        return kind
+    return 'one-shot'
+
+
 def reference_cv(db: Cursor, ref: dict) -> int:
     """CV is authoritative. Never substitute a different run for a missing ID."""
     fields = {'series_name', 'year', 'number', 'kind'}
@@ -39,14 +67,14 @@ def reference_cv(db: Cursor, ref: dict) -> int:
             or ref['kind'] not in ('issue', 'annual', 'special', 'one-shot')):
         raise ValueError('Specify series_name, year, number and kind')
     rows = db.execute("""
-        SELECT i.comicvine_id, v.title, i.issue_number, v.special_version
+        SELECT i.comicvine_id, v.title, i.issue_number, v.special_version, v.id
         FROM volumes v JOIN issues i ON i.volume_id = v.id
         WHERE v.year = ? AND v.title = ? COLLATE NOCASE
           AND i.issue_number = ? COLLATE NOCASE
     """, (positive(ref['year'], 9999), ref['series_name'].strip(),
           ref['number'].strip()))
-    matches = [cv for cv, title, num, special in rows
-               if issue_kind(title, num, special) == ref['kind']]
+    matches = [cv for cv, title, num, special, vid in rows
+               if volume_kind(db, vid, title, num, special) == ref['kind']]
     if len(matches) != 1:
         raise ValueError('Unknown or ambiguous issue, use its ComicVine ID')
     return matches[0]
@@ -166,8 +194,8 @@ def resolve(db: Cursor, ids: Iterable[int]) -> Dict[int, dict]:
                     year=row['year'], number=row['issue_number'],
                     title=row['issue_title'], release_date=row['release_date'],
                     release_date_kind='store' if row['store_date'] else 'catalog', upcoming=upcoming(row['release_date']),
-                    kind=issue_kind(row['title'], row['issue_number'],
-                                    row['special_version']),
+                    kind=volume_kind(db, row['volume_id'], row['title'],
+                                     row['issue_number'], row['special_version']),
                     monitored=bool(row['monitored']),
                     series_monitored=bool(row['series_monitored']),
                     acquisition=_coverage(queue[row['volume_id']],
@@ -235,7 +263,7 @@ def extra_requirements(db, metadata):
             if same_parent:
                 year = parent[1]
             rows = db.execute("""
-                SELECT i.comicvine_id, v.title, v.year, i.issue_number, v.special_version, v.comicvine_id
+                SELECT i.comicvine_id, v.title, v.year, i.issue_number, v.special_version, v.comicvine_id, v.id
                 FROM volumes v JOIN issues i ON i.volume_id=v.id
                 WHERE i.issue_number=? COLLATE NOCASE
             """, (number,)).fetchall()
@@ -243,8 +271,8 @@ def extra_requirements(db, metadata):
             if len(rows) <= 100:
                 options = [dict(comicvine_id=cv, series_name=title, year=run_year,
                                 number=num, exact_year=year is None or year == run_year)
-                           for cv, title, run_year, num, special, series_cv in rows
-                           if (not same_parent or series_cv == parent[2]) and issue_kind(title, num, special) not in ('tpb','hard-cover','omnibus')]
+                           for cv, title, run_year, num, special, series_cv, vid in rows
+                           if (not same_parent or series_cv == parent[2]) and volume_kind(db, vid, title, num, special) not in ('tpb','hard-cover','omnibus')]
         exact = [o for o in options if o['exact_year']]
         # The current series can have an older homonym with the same number.
         # New ISBN drafts store the target run year; keep a missing issue pending.

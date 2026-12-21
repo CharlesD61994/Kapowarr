@@ -16,7 +16,7 @@ from urllib.parse import parse_qsl, urlencode, urlsplit
 from urllib.request import Request, build_opener, HTTPRedirectHandler, ProxyHandler
 
 from backend.features.tpb.books import isbn_checksum
-from backend.features.tpb.library import issue_kind, series_key
+from backend.features.tpb.library import volume_kind, series_key
 from backend.features.tpb.service import _series
 
 MIRRORS = ('prhcomics.com', 'www.penguinrandomhouseretail.com', 'prhinternationalsales.com')
@@ -388,12 +388,12 @@ def propose_products(db, volume_id, products, notices=(), isbn=None):
                                   f'{base_name} Annual ({annual_year})'])
                 placeholders = ','.join('?' for _ in names)
                 rows = db.execute(f'''SELECT i.comicvine_id, v.comicvine_id AS series_cv,
-                    v.title, v.year, i.issue_number, i.date, v.special_version
+                    v.title, v.year, i.issue_number, i.date, v.special_version, v.id
                     FROM volumes v JOIN issues i ON v.id=i.volume_id
                     WHERE v.title COLLATE NOCASE IN ({placeholders}) AND i.issue_number=? COLLATE NOCASE
                     LIMIT 101''', (*names, ref['number'])).fetchall()
                 for row in rows:
-                    cv, series_cv, name, run, number, day, special = row
+                    cv, series_cv, name, run, number, day, special, vid = row
                     if ref.get('parent_run') and series_cv != parent:
                         continue
                     if ref['year'] is not None and ref['year'] != run:
@@ -402,7 +402,7 @@ def propose_products(db, volume_id, products, notices=(), isbn=None):
                         continue
                     if product['published'] and run and str(run) > product['published'][:4]:
                         continue
-                    if issue_kind(name, number, special) in ('tpb', 'hard-cover', 'omnibus'):
+                    if volume_kind(db, vid, name, number, special) in ('tpb', 'hard-cover', 'omnibus'):
                         continue
                     options.append(dict(comicvine_id=cv, series_cv=series_cv, series_name=name,
                                         year=run, number=number, parent=series_cv == parent))

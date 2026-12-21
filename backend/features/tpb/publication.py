@@ -546,7 +546,8 @@ def hidden_collected_volumes(db):
     """Hide fully collected tiny companion series, never delete metadata or files."""
     candidates = db.execute("""SELECT v.id FROM volumes v JOIN issues i ON i.volume_id=v.id
         WHERE NOT EXISTS (SELECT 1 FROM tpb_books b WHERE b.series_cv=v.comicvine_id)
-        GROUP BY v.id HAVING COUNT(*) BETWEEN 1 AND 2""").fetchall()
+        GROUP BY v.id HAVING COUNT(*) BETWEEN 1 AND 2
+            OR (v.monitored = 0 AND SUM(i.monitored) = 0)""").fetchall()
     hidden, verified = set(), {}
     for (vid,) in candidates:
         rows = db.execute("""SELECT i.id,p.path,p.sha,p.stamp FROM issues i
@@ -566,7 +567,13 @@ def hidden_collected_volumes(db):
                 published.add(path)
         required = {r[0] for r in db.execute('SELECT id FROM issues WHERE volume_id=?', (vid,))}
         if covered != required:
-            continue
+            # A longer run that nobody follows, present only through one or two
+            # issues borrowed by another series' TPB, is also just a companion.
+            followed = db.execute("""SELECT 1 FROM volumes v WHERE v.id=? AND
+                (v.monitored OR EXISTS (SELECT 1 FROM issues i
+                    WHERE i.volume_id=v.id AND i.monitored))""", (vid,)).fetchone()
+            if followed or not 1 <= len(covered) <= 2:
+                continue
         files = db.execute("""SELECT f.filepath FROM files f JOIN issues_files m ON m.file_id=f.id
             JOIN issues i ON i.id=m.issue_id WHERE i.volume_id=?
             UNION SELECT f.filepath FROM files f JOIN volume_files m ON m.file_id=f.id WHERE m.volume_id=?""",

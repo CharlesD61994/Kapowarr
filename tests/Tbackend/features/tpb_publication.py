@@ -140,6 +140,20 @@ class PublicationTests(LibraryFixture):
         self.path().write_bytes(b'not a verified archive')
         self.assertEqual(publication.hidden_collected_volumes(self.db), set())
 
+    def test_hide_unfollowed_long_run_borrowed_by_another_series(self):
+        self.wait('assemble')
+        for n in (2, 3, 4):
+            self.db.execute("""INSERT INTO issues(id,comicvine_id,volume_id,issue_number,
+                calculated_issue_number,monitored) VALUES (?,?,2,?,?,0)""",
+                (10 + n, 510 + n, str(n), n))
+        self.db.execute('UPDATE volumes SET monitored=0 WHERE id=2')
+        self.assertEqual(publication.hidden_collected_volumes(self.db), {2})
+        self.db.execute('UPDATE issues SET monitored=1 WHERE id=12')
+        self.assertEqual(publication.hidden_collected_volumes(self.db), set())
+        self.db.execute('UPDATE issues SET monitored=0 WHERE id=12')
+        self.db.execute('UPDATE volumes SET monitored=1 WHERE id=2')
+        self.assertEqual(publication.hidden_collected_volumes(self.db), set())
+
     def test_finalize_reimport_with_changed_comicinfo(self):
         self.wait('assemble')
         with ZipFile(self.paths[1], 'w') as z:

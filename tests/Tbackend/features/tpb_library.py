@@ -70,6 +70,21 @@ class LibraryFixture(unittest.TestCase):
 
 
 class LibraryTests(LibraryFixture):
+    def test_old_one_shot_labelled_tpb_is_an_individual_issue(self):
+        self.db.execute("UPDATE volumes SET special_version='tpb' WHERE id=2")
+        self.db.execute("UPDATE issues SET title='Long Way From Home' WHERE id=2")
+        self.assertEqual(resolve(self.db, [502])[502]['kind'], 'one-shot')
+        self.request('POST', '/preview', dict(title='Mixed', issues=[
+            dict(comicvine_id=501), dict(comicvine_id=502)]))
+        # Real collected editions are still refused.
+        for column, value in (('description', 'Collects issues #1-6.'),
+                              ('title', 'Action Comics Omnibus')):
+            self.db.execute(f'UPDATE volumes SET {column}=? WHERE id=2', (value,))
+            self.assertEqual(resolve(self.db, [502])[502]['kind'], 'tpb')
+            self.db.execute("UPDATE volumes SET title='Action Comics', description=NULL WHERE id=2")
+        self.db.execute("UPDATE issues SET title='Vol. 1' WHERE id=2")
+        self.assertEqual(resolve(self.db, [502])[502]['kind'], 'tpb')
+
     def test_cross_series_preview_save_and_read(self):
         original = [p.read_bytes() for p in self.paths]
         before = self.db.connection.total_changes
