@@ -1006,6 +1006,12 @@ def api_volumes():
         else:
             volumes = Library.get_public_volumes(sort, filter)
 
+        collected = request.args.get('collected')
+        if collected in ('hide', 'only'):
+            from backend.features.tpb.publication import hidden_collected_volumes
+            from backend.internals.db import get_db
+            hidden = hidden_collected_volumes(get_db())
+            volumes = [v for v in volumes if (v['id'] in hidden) == (collected == 'only')]
         return return_api(volumes)
 
     elif request.method == 'POST':

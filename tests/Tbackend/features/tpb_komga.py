@@ -1,0 +1,66 @@
+from datetime import datetime
+from zoneinfo import ZoneInfo
+from unittest.mock import patch, Mock
+
+from backend.features.tpb import komga
+from backend.features.tasks import schedule_next
+from Tbackend.features.tpb_library import LibraryFixture
+
+
+class KomgaTests(LibraryFixture):
+    def setUp(self):
+        super().setUp()
+        self.request('POST', '', self.draft, 201)
+        self.db.execute("UPDATE issues SET issue_number='15', calculated_issue_number=15 WHERE id=1")
+        self.db.executemany('INSERT OR REPLACE INTO config VALUES (?,?)', {
+            'komga_sync_enabled':1, 'komga_base_url':'http://komga:25600',
+            'komga_api_key':'test-key', 'komga_local_root':str(self.root), 'komga_library':'Comics'
+        }.items())
+        self.db.connection.commit()
+        komga.mark_changed(self.db, 1)
+
+    def test_number_is_not_renumbered(self):
+        data = komga.expected_numbers(self.db, [1,2], self.root)
+        self.assertEqual(data['1/Superman/1.cbz']['number'], '15')
+        self.assertEqual(data['1/Superman/1.cbz']['numberSort'], 15)
+        self.assertNotIn('3/Action Comics/1.cbz', data)
+
+    def test_scan_then_exact_path_metadata_update(self):
+        library = [{'id':'a', 'name':'Comics', 'root':'/remote/comics'}]
+        items = [{'id':'one','libraryId':'a','url':'file:///remote/comics/1/Superman/1.cbz','metadata':{}},
+                 {'id':'two','libraryId':'a','url':'file:///remote/comics/2/Action%20Comics/1.cbz','metadata':{}},
+                 {'id':'wrong','libraryId':'b','url':'file:///remote/comics/1/Superman/1.cbz','metadata':{}}]
+        def response(data=None):
+            return Mock(status_code=200, json=Mock(return_value=data))
+        with patch('backend.features.tpb.komga.requests.Session') as factory:
+            session = factory.return_value
+            session.headers = {}
+            session.request.side_effect = [response(library),response(),response(library),
+                response({'content':items,'last':True}),response(),response()]
+            komga.sync(self.db, scan_only=True)
+            self.assertTrue(komga.has_pending(self.db))
+            komga.sync(self.db)
+            calls = session.request.call_args_list
+            self.assertTrue(calls[1].args[1].endswith('/libraries/a/scan'))
+            self.assertTrue(calls[4].args[1].endswith('/books/one/metadata'))
+            self.assertEqual(calls[4].kwargs['json']['number'], '15')
+            self.assertTrue(calls[4].kwargs['json']['numberSortLock'])
+            self.assertEqual(session.headers['X-API-Key'], 'test-key')
+            self.assertFalse(komga.has_pending(self.db))
+
+    def test_error_is_retryable_and_secret_not_logged(self):
+        with patch('backend.features.tpb.komga.requests.Session') as factory:
+            session = factory.return_value
+            session.headers = {}
+            session.request.return_value = Mock(status_code=401)
+            with self.assertLogs(komga.log, 'WARNING') as logs:
+                komga.sync(self.db, scan_only=True)
+            self.assertNotIn('test-key', str(logs.output))
+            self.assertTrue(komga.has_pending(self.db))
+
+    def test_weekly_schedule_quebec(self):
+        tz = ZoneInfo('America/Toronto')
+        schedule = '0 0,3,6,9,12,15,18,21 * * 3'
+        for date in (datetime(2026,12,22,23,59,tzinfo=tz), datetime(2026,7,21,23,59,tzinfo=tz)):
+            next_run = datetime.fromtimestamp(schedule_next('wednesday_refresh', schedule, date), tz)
+            self.assertEqual((next_run.weekday(), next_run.hour), (2,0))

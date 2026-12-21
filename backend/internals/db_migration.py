@@ -1277,7 +1277,7 @@ def _migrate_fix_avoid_large_downloads() -> None:
 
 @DatabaseMigrationHandler.register_handler(49)
 def _migrate_task_intervals_to_schedule() -> None:
-    from backend.base.helpers import get_schedules_next_run
+    from backend.features.tasks import schedule_next
     from backend.features.tasks import TASK_INTERVALS
 
     cursor = get_db()
@@ -1297,7 +1297,7 @@ def _migrate_task_intervals_to_schedule() -> None:
         VALUES (?, ?, ?);
         """,
         (
-            (task_name, schedule, get_schedules_next_run(schedule))
+            (task_name, schedule, schedule_next(task_name, schedule))
             for task_name, schedule in TASK_INTERVALS.items()
         )
     )
@@ -1312,3 +1312,4 @@ def _migrate_remove_search_all_task() -> None:
     )
 
     return
+

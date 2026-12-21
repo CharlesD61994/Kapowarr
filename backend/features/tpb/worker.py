@@ -12,7 +12,7 @@ from pathlib import Path
 from threading import Lock, Thread
 from zipfile import BadZipFile
 
-from backend.features.tpb import archive, publication
+from backend.features.tpb import archive, publication, komga
 from backend.features.tpb.books import Conflict, positive, read_books
 from backend.features.tpb.covers import get_cover
 from backend.features.tpb.library import resolve, source_root
@@ -129,10 +129,17 @@ def _drain(path):
                 db.execute("UPDATE tpb_jobs SET status='failed', error=? WHERE book_id=?",
                            (message[:200], key))
             else:
+                if row['action'] != 'check':
+                    try:
+                        komga.mark_changed(db, key)
+                    except Exception:
+                        log.exception('Could not queue Komga synchronization for book %s', key)
                 db.execute("""
                     UPDATE tpb_jobs SET status='done', progress=total, staged=NULL
                     WHERE book_id=? AND status='running'
                 """, (key,))
+                if row['action'] != 'check':
+                    komga.sync(db, scan_only=True)
     except BaseException:
         with _guard:
             _running.discard(path)

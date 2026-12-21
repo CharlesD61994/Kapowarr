@@ -204,7 +204,9 @@ function fetchLibrary(api_key) {
 
 	const params = {
 		sort: library_els.view_options.sort.value,
-		filter: library_els.view_options.filter.value
+		filter: ['collected_only', 'include_collected'].includes(library_els.view_options.filter.value) ? '' : library_els.view_options.filter.value,
+        collected: library_els.view_options.filter.value === 'collected_only' ? 'only' :
+            library_els.view_options.filter.value === 'include_collected' ? 'all' : 'hide' 
 	};
 	const query = library_els.search.input.value;
 	if (query !== '')
@@ -378,3 +380,4 @@ library_els.search.container.action = 'javascript:searchLibrary();';
 library_els.mass_edit.select_all.onchange =
 	e => library_els.views.table.querySelectorAll('input[type="checkbox"]')
 			.forEach(c => c.checked = library_els.mass_edit.select_all.checked);
+

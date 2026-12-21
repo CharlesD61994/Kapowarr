@@ -102,9 +102,11 @@ CREATE TABLE IF NOT EXISTS tpb_parts (
     FOREIGN KEY(book_id, revision) REFERENCES tpb_builds(book_id, revision)
 );
 CREATE INDEX IF NOT EXISTS tpb_parts_issue ON tpb_parts(issue_cv);
-CREATE TABLE IF NOT EXISTS tpb_discovery (
-    series_cv INTEGER PRIMARY KEY,
-    state TEXT NOT NULL
+CREATE TABLE IF NOT EXISTS tpb_komga_pending (
+    volume_id INTEGER PRIMARY KEY REFERENCES volumes(id) ON DELETE CASCADE,
+    generation INTEGER NOT NULL DEFAULT 1,
+    last_scan INTEGER NOT NULL DEFAULT 0,
+    last_error TEXT NOT NULL DEFAULT ''
 );
 """
 

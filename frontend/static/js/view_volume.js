@@ -118,14 +118,29 @@ class IssueEntry {
 	};
 };
 
+const issueSort = document.querySelector('#issue-sort');
+try { issueSort.value = localStorage.getItem('issue-sort') === 'asc' ? 'asc' : 'desc'; } catch (_) {}
+function sortIssues() {
+    const sign = issueSort.value === 'asc' ? 1 : -1;
+    const rows = Array.from(ViewEls.issues_list.children);
+    rows.sort((a,b) => sign * (Number(a.dataset.issueSort) - Number(b.dataset.issueSort)
+        || a.dataset.issueNumber.localeCompare(b.dataset.issueNumber, undefined, {numeric: true})
+        || Number(a.dataset.id) - Number(b.dataset.id)));
+    for (const row of rows) ViewEls.issues_list.appendChild(row);
+}
+issueSort.addEventListener('change', () => {
+    try { localStorage.setItem('issue-sort', issueSort.value); } catch (_) {}
+    sortIssues();
+});
 function fillTable(issues, api_key) {
 	ViewEls.issues_list.innerHTML = '';
 
-	for (i = issues.length - 1; i >= 0; i--) {
-		const obj = issues[i];
+	for (const obj of issues) {
 
 		const entry = ViewEls.pre_build.issue_entry.cloneNode(true);
 		entry.dataset.id = obj.id;
+        entry.dataset.issueSort = obj.calculated_issue_number ?? parseFloat(obj.issue_number) ?? 0;
+        entry.dataset.issueNumber = obj.issue_number;
 		ViewEls.issues_list.appendChild(entry);
 
 		const inst = new IssueEntry(obj.id, api_key, entry);
@@ -171,6 +186,7 @@ function fillTable(issues, api_key) {
 			showConvert(api_key, obj.id);
 		};
 	};
+    sortIssues();
 };
 
 document.addEventListener('click', event => {

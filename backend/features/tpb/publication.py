@@ -312,3 +312,39 @@ def native_bindings(db, volume_id):
         if verified[path]:
             result.setdefault(path, []).append(issue)
     return result
+
+
+def hidden_collected_volumes(db):
+    """Hide fully collected tiny companion series, never delete metadata or files."""
+    candidates = db.execute("""SELECT v.id FROM volumes v JOIN issues i ON i.volume_id=v.id
+        WHERE NOT EXISTS (SELECT 1 FROM tpb_books b WHERE b.series_cv=v.comicvine_id)
+        GROUP BY v.id HAVING COUNT(*) BETWEEN 1 AND 2""").fetchall()
+    hidden, verified = set(), {}
+    for (vid,) in candidates:
+        rows = db.execute("""SELECT i.id,p.path,p.sha,p.stamp FROM issues i
+            JOIN volumes v ON v.id=i.volume_id JOIN tpb_members m ON m.issue_cv=i.comicvine_id
+            JOIN tpb_books b ON b.id=m.book_id AND b.series_cv<>v.comicvine_id
+            JOIN tpb_publications p ON p.book_id=b.id AND p.active=1
+            WHERE i.volume_id=?""", (vid,)).fetchall()
+        covered, published = set(), set()
+        for iid, path, sha, stamp in rows:
+            if path not in verified:
+                try:
+                    verified[path] = unchanged(Path(path), json.loads(stamp), sha)
+                except (ValueError, TypeError):
+                    verified[path] = False
+            if verified[path]:
+                covered.add(iid)
+                published.add(path)
+        required = {r[0] for r in db.execute('SELECT id FROM issues WHERE volume_id=?', (vid,))}
+        if covered != required:
+            continue
+        files = db.execute("""SELECT f.filepath FROM files f JOIN issues_files m ON m.file_id=f.id
+            JOIN issues i ON i.id=m.issue_id WHERE i.volume_id=?
+            UNION SELECT f.filepath FROM files f JOIN volume_files m ON m.file_id=f.id WHERE m.volume_id=?""",
+                           (vid, vid)).fetchall()
+        # Keep any independent file (including unknown or alternate editions).
+        if any(path not in published and (Path(path).exists() or Path(path).is_symlink()) for (path,) in files):
+            continue
+        hidden.add(vid)
+    return hidden

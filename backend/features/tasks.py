@@ -4,6 +4,9 @@ from __future__ import annotations
 
 from abc import abstractmethod
 from time import sleep, time
+from datetime import datetime
+from zoneinfo import ZoneInfo
+from cron_converter import Cron
 from typing import TYPE_CHECKING, Any, Dict, List, Tuple, Type, TypeVar, Union
 
 from backend.base.custom_exceptions import (InvalidKeyValue,
@@ -30,10 +33,18 @@ if TYPE_CHECKING:
 TASK_INTERVALS = {
     # Note: If there are tasks that should be run at the same time,
     #   but per se after each other, put them in that order in the dict.
+    'wednesday_refresh': '0 0,3,6,9,12,15,18,21 * * 3',
+    'komga_sync': '*/5 * * * *',
     'update_all': '0 * * * *', # every hour at minute 0
     'backup_db': '0 0 * * 1', # every Monday at 00:00
     'rss_sync': '0,30 * * * *' # every half hour
 }
+
+
+def schedule_next(identifier, schedule, now=None):
+    if identifier == 'wednesday_refresh':
+        return round(Cron(schedule).schedule(now or datetime.now(ZoneInfo('America/Toronto'))).next().timestamp())
+    return get_schedules_next_run(schedule)
 
 
 TaskType = TypeVar(
@@ -202,21 +213,28 @@ class TaskHandler(metaclass=Singleton):
 
         cursor = get_db()
         interval_tasks = cursor.execute(
-            "SELECT task_name, schedule, next_run FROM task_intervals;"
+            "SELECT task_name, schedule, next_run FROM task_intervals "
+            "ORDER BY CASE WHEN task_name='wednesday_refresh' THEN 0 ELSE 1 END;"
         ).fetchall()
         LOGGER.debug(f'Task intervals: {list(map(dict, interval_tasks))}')
         for task in interval_tasks:
             if task['next_run'] <= current_time:
-                # Add task to queue
-                TaskClass = self.tasks[task['task_name']]
-                if TaskClass is UpdateAll:
-                    inst = TaskClass(allow_skipping=True)
-                else:
-                    inst = TaskClass()
-                self.add(inst)
-
-                # Update next_run from cron schedule
-                next_run = get_schedules_next_run(task["schedule"])
+                identifier = task['task_name']
+                TaskClass = self.tasks[identifier]
+                from backend.internals.settings import Settings
+                from backend.features.tpb import komga
+                actions = {t['task'].action for t in self.queue}
+                enabled = True
+                if identifier == 'wednesday_refresh':
+                    enabled = Settings().sv.wednesday_refresh and identifier not in actions
+                elif identifier == 'komga_sync':
+                    enabled = komga.has_pending(cursor) and identifier not in actions
+                elif TaskClass is UpdateAll:
+                    enabled = 'wednesday_refresh' not in actions
+                if enabled:
+                    self.add(TaskClass(allow_skipping=True) if TaskClass is UpdateAll else
+                             TaskClass(seed_existing=False) if identifier == 'komga_sync' else TaskClass())
+                next_run = schedule_next(identifier, task["schedule"])
                 cursor.execute(
                     "UPDATE task_intervals SET next_run = ? WHERE task_name = ?;",
                     (next_run, task['task_name']))
@@ -256,7 +274,7 @@ class TaskHandler(metaclass=Singleton):
 
         # Validate schedule string
         try:
-            next_run = get_schedules_next_run(schedule)
+            next_run = schedule_next(task_identifier, schedule)
         except ValueError:
             raise InvalidKeyValue('schedule', schedule)
 
@@ -405,7 +423,7 @@ def insert_task_intervals() -> None:
         VALUES (?, ?, ?);
         """,
         (
-            (task_name, schedule, get_schedules_next_run(schedule))
+            (task_name, schedule, schedule_next(task_name, schedule))
             for task_name, schedule in TASK_INTERVALS.items()
         )
     )
@@ -832,6 +850,35 @@ class UpdateAll(LibraryTask):
             pass
 
         return
+
+
+@TaskHandler.register_task('wednesday_refresh')
+class WednesdayRefresh(UpdateAll):
+    display_title = 'Wednesday metadata refresh'
+
+    def __init__(self):
+        super().__init__(allow_skipping=False)
+
+
+@TaskHandler.register_task('komga_sync')
+class KomgaSync(LibraryTask):
+    stop = False
+    message = ''
+    display_title = 'Synchronize Komga'
+    volume_id = None
+    issue_id = None
+
+    def __init__(self, seed_existing=True):
+        self.seed_existing = seed_existing
+
+    def run(self):
+        from backend.features.tpb import komga
+        db = get_db()
+        if self.seed_existing and komga.config(db):
+            komga.seed(db)
+        self.message = 'Synchronizing comics library with Komga'
+        WebSocket().emit(TaskStatusEvent(self.message))
+        komga.sync(db)
 
 
 # region System tasks

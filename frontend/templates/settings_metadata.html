@@ -29,8 +29,20 @@
 						<p>Dates will be updated on next metadata fetch.</p>
 					</td>
 				</tr>
-			</table>
-		</form>
+			    <tr><th><label for="wednesday-refresh">Wednesday refresh</label></th>
+                    <td><input type="checkbox" id="wednesday-refresh"><p>Force metadata refresh every three hours on Wednesdays (00:00–21:00, Québec time).</p></td></tr>
+            </table>
+            <h2>Komga</h2>
+            <table class="fold-table">
+                <tr><th><label for="komga-enabled">Sync TPBs automatically</label></th><td><input type="checkbox" id="komga-enabled"></td></tr>
+                <tr><th><label for="komga-url">Komga URL</label></th><td><input id="komga-url" type="text" placeholder="http://komga:25600"></td></tr>
+                <tr><th><label for="komga-key">Komga API key (admin)</label></th><td><input id="komga-key" type="password" autocomplete="off"></td></tr>
+                <tr><th><label for="komga-library">Comics library name or ID</label></th><td><input id="komga-library" type="text" placeholder="Comics"></td></tr>
+                <tr><th><label for="komga-root">Kapowarr comics root</label></th><td><input id="komga-root" type="text" value="/comics"><p>Enable empty trash after scan in the Komga comics library to remove retired issue entries.</p></td></tr>
+                <tr><td colspan="2"><button type="button" id="komga-now">Synchronize existing TPBs</button><p id="komga-status" role="status"></p></td></tr>
+            </table>
+        </form>
 	</div>
 </main>
 {% endblock main %}
+

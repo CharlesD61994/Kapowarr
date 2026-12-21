@@ -30,7 +30,7 @@ RUN --mount=target=/var/lib/apt/lists,type=cache,sharing=private \
     --mount=target=/var/cache/apt,type=cache,sharing=private \
     apt-get update && \
     apt-get full-upgrade -y && \
-    apt-get install -y --no-install-recommends libarchive13 && \
+    apt-get install -y --no-install-recommends libarchive13 tzdata && \
     apt-get autoremove -y
 COPY --from=tianon/gosu /gosu /usr/local/bin/
 

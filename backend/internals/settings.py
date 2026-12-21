@@ -126,6 +126,12 @@ class PublicSettingsValues:
     delete_completed_downloads: bool = True
 
     date_type: DateType = DateType.COVER_DATE
+    wednesday_refresh: bool = False
+    komga_sync_enabled: bool = False
+    komga_base_url: str = ''
+    komga_api_key: str = ''
+    komga_library: str = ''
+    komga_local_root: str = '/comics' 
 
     def todict(self, to_public: bool = True) -> Dict[str, Any]:
         """Convert the dataclass to a dictionary.
@@ -144,7 +150,7 @@ class PublicSettingsValues:
             return result
 
         for k, v in result.items():
-            if k in ("auth_username", "auth_password", "proxy_password") and v:
+            if k in ("auth_username", "auth_password", "proxy_password", "komga_api_key") and v:
                 result[k] = Constants.CREDENTIAL_REPLACEMENT
 
             if isinstance(v, BaseEnum):
@@ -297,7 +303,7 @@ class Settings(metaclass=Singleton):
 
         self.clear_cache()
 
-        LOGGER.info(f'Settings changed: {formatted_data}')
+        LOGGER.info('Settings changed: %s', {k: ('[redacted]' if k == 'komga_api_key' else v) for k,v in formatted_data.items()})
 
         return
 
@@ -449,6 +455,22 @@ class Settings(metaclass=Singleton):
             if value:
                 converted_value = ('/' + value.lstrip('/')).rstrip('/')
 
+        elif key == 'komga_api_key':
+            if value == Constants.CREDENTIAL_REPLACEMENT:
+                converted_value = self.sv.komga_api_key
+            else:
+                converted_value = value.strip()
+        elif key == 'komga_base_url':
+            from backend.features.tpb.komga import valid_url
+            converted_value = value.strip().rstrip('/')
+            if converted_value and not valid_url(converted_value):
+                raise InvalidKeyValue(key, '[invalid URL]')
+        elif key == 'komga_local_root':
+            if not value.startswith('/'):
+                raise InvalidKeyValue(key, value)
+        elif key == 'komga_library':
+            converted_value = value.strip()
+
         elif key == 'proxy_password':
             if value == Constants.CREDENTIAL_REPLACEMENT:
                 converted_value = self.sv.proxy_password
@@ -598,6 +620,11 @@ class Settings(metaclass=Singleton):
             **formatted_data
         })
 
+        if settings_after_update.komga_sync_enabled and not all((
+                settings_after_update.komga_base_url, settings_after_update.komga_api_key,
+                settings_after_update.komga_library, settings_after_update.komga_local_root)):
+            raise InvalidKeyValue('komga_sync_enabled', 'Komga URL, key, library and local root required')
+
         if settings_after_update.proxy_type != ProxyType.NONE:
             if not settings_after_update.proxy_host:
                 raise InvalidKeyValue(
@@ -630,3 +657,4 @@ class Settings(metaclass=Singleton):
                     )
 
         return
+

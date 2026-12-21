@@ -102,7 +102,6 @@ def smoke(browser, width):
                 return route.fulfill(json={'result': []})
             with patch('backend.features.tpb.catalog.lookup', side_effect=lambda isbn, **kwargs:
                        ([discovered if isbn == discovered['isbn'] else cross_product if isbn == cross_product['isbn'] else product], [])), \
-                    patch('backend.features.tpb.discovery._hints', return_value=[discovered['isbn']]), \
                     patch('backend.features.tpb.covers.discover_isbns', return_value=([cross_product['isbn']], [])), \
                     patch('backend.features.tpb.covers.find', side_effect=lambda isbn, *args:
                           (image, w, h, (cross_product if isbn == cross_product['isbn'] else product)['source'])):
@@ -290,20 +289,15 @@ def smoke(browser, width):
         assert len(requested_searches) == 1
         assert page.eval_on_selector('#volume-issues', 'el => el.scrollWidth <= el.clientWidth')
         assert page.eval_on_selector('#tpb-panel', 'el => el.scrollWidth <= el.clientWidth')
-        # Discover a non-numbered crossover; actual local matches carry ownership.
         page.locator('#tpb-shelf-menu summary').click()
-        page.get_by_role('button', name='Discover TPBs now').click()
-        page.get_by_text('Scan finished', exact=False).wait_for()
-        suggestion = page.locator('#tpb-scan-results article').filter(has_text='New Crossover')
-        assert suggestion.count() == 1
-        assert suggestion.locator('select').count() == 3
-        assert 'Owned' in suggestion.locator('select').nth(1).inner_text()
-        suggestion.get_by_role('button', name='Add to draft').click()
-        page.get_by_text('Added to draft · Superman: New Crossover', exact=True).wait_for()
-        assert 'New Crossover' in page.locator('#tpb-map-order').inner_text()
-        assert page.eval_on_selector('#tpb-panel', 'el => el.scrollWidth <= el.clientWidth')
-        page.click('#tpb-map-cancel')
-        assert page.locator('#tpb-books > article').count() == 3
+        assert page.get_by_role('button', name='Discover TPBs now').count() == 0
+        page.locator('#tpb-shelf-menu summary').click()
+        page.select_option('#issue-sort', 'asc')
+        numbers = page.locator('#issues-list tr').evaluate_all("rows => rows.map(r => Number(r.dataset.issueSort))")
+        assert numbers == sorted(numbers)
+        page.select_option('#issue-sort', 'desc')
+        numbers = page.locator('#issues-list tr').evaluate_all("rows => rows.map(r => Number(r.dataset.issueSort))")
+        assert numbers == sorted(numbers, reverse=True)
         # Previously imported missing_extras must now be real review rows.
         endpoint = '/api/volumes/1/tpbs/boundaries?api_key=' + key
         data = client.get(endpoint).json['result']

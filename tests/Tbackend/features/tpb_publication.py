@@ -45,6 +45,7 @@ class PublicationTests(LibraryFixture):
         self.assertFalse(list(self.private.glob('*.cbz')))
         self.assertEqual(publication.native_bindings(self.db,1),{str(public):[1]})
         self.assertEqual(publication.native_bindings(self.db,2),{str(public):[2]})
+        self.assertEqual(publication.hidden_collected_volumes(self.db), {2})
         self.assertEqual(book['owned_count'],2)
         self.assertTrue(book['issues'][0]['verified_tpb_ids'])
         book = self.wait('disassemble')
@@ -54,6 +55,7 @@ class PublicationTests(LibraryFixture):
         self.assertEqual(ZipFile(self.paths[1]).read('000001.png'), png('green'))
         self.assertFalse(list(self.private.glob('*.cbz')))
         self.assertEqual(publication.native_bindings(self.db,1),{})
+        self.assertEqual(publication.hidden_collected_volumes(self.db), set())
         self.assertTrue(self.wait('assemble')['build']['published'])
         self.assertFalse(self.paths[0].exists())
         self.assertTrue(public.exists())
@@ -128,3 +130,12 @@ class PublicationTests(LibraryFixture):
         self.wait('disassemble')
         self.assertFalse(public.exists())
         self.assertEqual(ZipFile(self.paths[0]).read('000001.png'), png('red'))
+
+    def test_never_hide_special_with_uncollected_issue_or_damaged_archive(self):
+        self.wait('assemble')
+        self.assertEqual(publication.hidden_collected_volumes(self.db), {2})
+        self.db.execute("INSERT INTO issues(id,comicvine_id,volume_id,issue_number,calculated_issue_number) VALUES (10,510,2,'2',2)")
+        self.assertEqual(publication.hidden_collected_volumes(self.db), set())
+        self.db.execute("DELETE FROM issues WHERE id=10")
+        self.path().write_bytes(b'not a verified archive')
+        self.assertEqual(publication.hidden_collected_volumes(self.db), set())

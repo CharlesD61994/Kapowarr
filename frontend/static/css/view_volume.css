@@ -485,3 +485,7 @@ tbody .issue-title:hover {
 		display: none;
 	}
 }
+
+
+.issue-sort { display: flex; justify-content: flex-end; align-items: center; margin: 0 0 .5rem; gap: .5rem; flex-wrap: wrap; }
+.issue-sort select { max-width: 100%; }
