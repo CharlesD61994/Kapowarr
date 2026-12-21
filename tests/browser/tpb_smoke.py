@@ -182,8 +182,7 @@ def smoke(browser, width):
         page.click('#tpb-map-submit')
         page.get_by_text('Remove from shelf · Second').wait_for()
         page.get_by_text('Confirm 1 books').click()
-        page.wait_for_selector('#tpb-books > article')
-        assert page.locator('#tpb-books > article').count() == 1
+        expect(page.locator('#tpb-books > article')).to_have_count(1)
         card.locator('.tpb-menu summary').click()
         page.get_by_role('button', name='Check sources').click()
         page.get_by_text('2 / 2 usable', exact=False).wait_for()
