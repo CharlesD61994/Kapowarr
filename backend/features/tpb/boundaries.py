@@ -12,7 +12,7 @@ from datetime import date
 from sqlite3 import Cursor
 
 from backend.features.tpb.books import Conflict, Definition, positive, read_books, require_editable, save_book
-from backend.features.tpb.library import issue_kind, reference_cv, resolve
+from backend.features.tpb.library import extra_requirements, issue_kind, reference_cv, resolve
 from backend.features.tpb.service import _describe, _series
 
 TEXT_FIELDS = {'publisher', 'language', 'edition', 'publisher_cover', 'summary',
@@ -210,7 +210,8 @@ def boundaries(db: Cursor, volume_id: int, data, token=None) -> dict:
             previous = existing.get(_key(row))
             change = 'Add' if previous is None else 'Keep' if previous[1] == row else 'Update'
             preview.append(dict(_describe(asdict(book), items), change=change,
-                                notice=preserved.get(_key(row), ''), **info))
+                                notice=preserved.get(_key(row), ''),
+                                extra_requirements=extra_requirements(db, info), **info))
         return dict(token=snapshot, books=preview, removed=[b['title'] for b in removed])
     if token != snapshot:
         raise Conflict('Series or draft changed. Preview again')

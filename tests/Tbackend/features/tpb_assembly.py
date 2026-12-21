@@ -431,9 +431,7 @@ class AssemblyTests(LibraryFixture):
         data = [dict(title='Guess', confidence='estimated', issue_range=[1, 1])]
         token = self.request('POST', '/boundaries', data)['token']
         self.request('PUT', '/boundaries', dict(map=data, token=token))
-        with self.assertLogs(worker.log, level='ERROR'):
-            job = self.run_job('assemble', key=2, status='failed')
-        self.assertIn('estimated', job['error'])
+        self.request('POST', '/2/assemble', status=409)
         self.assertFalse(list(self.output.glob('*.cbz')))
 
 
@@ -452,3 +450,27 @@ class AssemblyTests(LibraryFixture):
         self.assertEqual(books[0]['build']['sha256'], before['build']['sha256'])
         self.assertTrue(books[0]['build']['verified'])
         self.assertEqual(len(books), 2)
+
+    def test_extra_issue_order_blocks_partial_archive_and_assembles_after_review(self):
+        data = [dict(title='Event', volume=1, issue_range=[1,1],
+                     missing_extras=['Action Comics (2016) #1'])]
+        token = self.request('POST', '/boundaries', data)['token']
+        self.request('PUT', '/boundaries', dict(map=data, token=token))
+        event = self.request()[0]
+        key = event['id']
+        self.request('POST', f'/{key}/assemble', status=409)
+        result = self.request('POST', '/assemble', status=202)
+        self.assertEqual(result['queued'], [])
+        self.assertEqual(result['skipped'][0]['id'], key)
+        self.assertFalse(self.output.exists())
+        self.request('PUT', f'/{key}', dict(title='Event', volume=1,
+            revision=event['revision'], issues=[dict(comicvine_id=502), dict(comicvine_id=501)],
+            extra_choices=[502]))
+        self.run_job('assemble', key=key)
+        data = self.client.get(self.url + f'/{key}/archive?api_key=fixture')
+        self.assertEqual(data.status_code, 200)
+        with ZipFile(BytesIO(data.data)) as z:
+            self.assertEqual([z.read(f'{i:06d}.png') for i in range(1,4)],
+                             [self.pages[2], self.pages[0], self.pages[1]])
+        data.close()
+        self.assertEqual([p.read_bytes() for p in self.paths], self.originals)

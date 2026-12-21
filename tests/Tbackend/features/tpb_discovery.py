@@ -91,3 +91,43 @@ class DiscoveryTests(LibraryFixture):
             self.assertEqual(discovery._hints('author:1', 'Superman', 2023, monotonic()+10,
                                             seed='9781779527967'), ['9781779527561'])
         self.assertIn('/author/?authorid=156427', read.call_args_list[1].args[0])
+
+    def test_existing_isbn_detected_without_wasting_lookup(self):
+        self.request('POST', '', dict(self.draft, isbn=ISBN), 201)
+        with patch.object(discovery, '_hints', return_value=[ISBN]), patch.object(catalog, 'lookup') as lookup:
+            result = self.request('POST', '/discovery', {'action':'restart'})
+        lookup.assert_not_called()
+        self.assertEqual(result['already_saved'], 1)
+        self.assertEqual(result['candidates'], [])
+
+    def test_exact_paperback_without_contents_is_manual_review_only(self):
+        result = self.scan([dict(self.product, contents=[])])
+        self.assertEqual(result['candidates'], [])
+        candidate, = result['review_candidates']
+        self.assertEqual(candidate['isbn'], ISBN)
+        self.assertFalse(candidate['usable'])
+        self.assertEqual(self.request(), [])
+
+    def test_lookup_timeout_retries_once_instead_of_losing_isbn(self):
+        with patch.object(discovery, '_hints', return_value=[ISBN]), patch.object(
+                catalog, 'lookup', side_effect=[([], ['prh: Search time limit reached']), ([self.product], [])]):
+            result = self.request('POST', '/discovery', {'action':'restart'})
+            self.assertEqual(result['queued'], 1)
+            self.assertEqual(result['scanned'], 0)
+            result = self.request('POST', '/discovery', {'action':'scan'})
+            self.assertEqual(result['scanned'], 1)
+            self.assertEqual(len(result['candidates']), 1)
+
+    def test_failed_exact_lookup_retains_catalog_listing_as_unverified_hint(self):
+        def hints(*args, **kwargs):
+            kwargs['details'][ISBN] = dict(title='Superman Vol. 8: Example', isbn=ISBN,
+                                           source=URL, published='')
+            return [ISBN]
+        with patch.object(discovery, '_hints', side_effect=hints), patch.object(
+                catalog, 'lookup', return_value=([], ['Provider unavailable'])):
+            result = self.request('POST', '/discovery', {'action':'restart'})
+        self.assertEqual(result['candidates'], [])
+        candidate, = result['review_candidates']
+        self.assertTrue(candidate['listing_only'])
+        self.assertEqual(candidate['isbn'], ISBN)
+        self.assertFalse(candidate['usable'])

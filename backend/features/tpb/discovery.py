@@ -44,7 +44,7 @@ def _publisher_listing(title, page, deadline):
     global _search_token
     token, expiry = _search_token
     if not token or expiry < monotonic():
-        html = catalog.read('https://prhcomics.com/', timeout=min(5, max(.25, deadline-monotonic())))
+        html = catalog.read('https://prhcomics.com/', limit=12 * 1024**2, timeout=min(10, max(.25, deadline-monotonic())))
         token = _SearchForm(html).token
         if token:
             _search_token = (token, monotonic() + 600)
@@ -72,14 +72,14 @@ class _AuthorLinks(HTMLParser):
                 self.ids.append(value)
 
 
-def _hints(source, title, year, deadline, seed=None):
+def _hints(source, title, year, deadline, seed=None, details=None):
     provider, page = source.split(':')
     params = {}
     if provider == 'author':
         if not seed:
             return []
         raw = catalog.read('https://prhcomics.com/book/?isbn=' + catalog.code(seed),
-                           timeout=min(5, max(.25, deadline-monotonic())))
+                           limit=8 * 1024**2, timeout=min(10, max(.25, deadline-monotonic())))
         authors = _AuthorLinks(raw).ids
         if not authors:
             return []
@@ -97,9 +97,28 @@ def _hints(source, title, year, deadline, seed=None):
         url = 'https://openlibrary.org/search.json?' + urlencode(dict(
             q=query, fields='title,isbn,first_publish_year,publish_year', limit=40,
             page=page, lang='en', sort='new'))
-    raw = catalog.read(url, timeout=min(5, max(.25, deadline-monotonic())))
+    raw = catalog.read(url, limit=12 * 1024**2 if provider in ('publisher', 'author') else 4 * 1024**2, timeout=min(10, max(.25, deadline-monotonic())))
+    def remember(value, name, published=''):
+        if details is None or not isinstance(name, str):
+            return
+        name = ' '.join(name.split())
+        series_name = catalog.norm(title)
+        normalized = catalog.norm(name)
+        # Retain only plausible series titles, not arbitrary books from an
+        # author bibliography. These remain hints, not edition/contents proof.
+        if not (normalized.startswith(series_name + ' ') and len(name) <= 230 and not SKIP.search(name)):
+            return
+        try:
+            isbn = catalog.code(value)
+        except (ValueError, TypeError):
+            return
+        details.setdefault(isbn, dict(title=name, isbn=isbn, source=url, published=str(published)[:10]))
+
     if provider in ('publisher', 'author'):
-        return _Links(raw).for_series(title)[:24]
+        links = _Links(raw)
+        for value, name in links.labels:
+            remember(value, name)
+        return links.for_series(title)[:24]
     found = []
     obj = json.loads(raw)
     if provider == 'google':
@@ -109,21 +128,26 @@ def _hints(source, title, year, deadline, seed=None):
             date = str(info.get('publishedDate', ''))[:4]
             if SKIP.search(name) or (year and date.isdigit() and int(date) < year):
                 continue
-            found.extend(i.get('identifier') for i in info.get('industryIdentifiers', [])
-                         if i.get('type') in ('ISBN_10', 'ISBN_13'))
+            for ident in info.get('industryIdentifiers', []):
+                if ident.get('type') in ('ISBN_10', 'ISBN_13'):
+                    value = ident.get('identifier')
+                    found.append(value)
+                    remember(value, name, info.get('publishedDate', ''))
     else:
         for doc in obj.get('docs', [])[:40]:
             # A work can have older first publication and a recent edition;
             # the exact ISBN lookup validates the individual edition later.
             if SKIP.search(str(doc.get('title', ''))):
                 continue
-            found.extend(doc.get('isbn', [])[:6])
+            for value in doc.get('isbn', [])[:6]:
+                found.append(value)
+                remember(value, doc.get('title', ''), doc.get('first_publish_year', ''))
     return list(dict.fromkeys(found))[:30]
 
 
 def _new(rejected=()):
     return dict(sources=list(SOURCES), hints=[], seen=[], products=[], notices=[],
-                rejected=list(rejected), started=False, provider_results={})
+                rejected=list(rejected), started=False, provider_results={}, known=[], retries={}, hint_metadata={})
 
 
 def _load(db, series_cv):
@@ -174,12 +198,31 @@ def _review(db, volume_id, state):
     existing_isbns = {b['isbn'] for b in books if b['isbn']}
     existing_members = {tuple(b['issues']) for b in books}
     candidates = []
+    review_candidates = []
+    known = set(state.get('known', [])) & existing_isbns
     ids = set()
+    review_isbns = set()
     for c in data['candidates']:
-        if not _relevant(db, volume_id, data['series'], data['year'], c):
+        if c['isbn'] in existing_isbns:
+            known.add(c['isbn'])
             continue
         key = _id(c)
-        if key in ids or key in state['rejected'] or c['isbn'] in existing_isbns:
+        if key in ids or key in state['rejected']:
+            continue
+        if not _relevant(db, volume_id, data['series'], data['year'], c):
+            # Only verified edition metadata with a narrowly matching title may
+            # appear in the separate manual-review list. Never invent issues.
+            title = catalog.norm(c['title'])
+            series_name = catalog.norm(data['series'])
+            published = c.get('published', '')
+            year = data['year']
+            plausible = (c.get('volume') is not None or title.startswith(series_name + ' '))
+            if (c['isbn'] not in review_isbns and plausible and not SKIP.search(c['title'])
+                    and c['edition'] == 'paperback'
+                    and c.get('publisher') and re.match(r'^\d{4}', published or '')
+                    and (not year or year <= int(published[:4]) <= year + 6)):
+                review_isbns.add(c['isbn'])
+                review_candidates.append(dict(c, id=key, usable=False))
             continue
         if all(len(r['matches']) == 1 for r in c['refs']) and tuple(
                 r['matches'][0]['comicvine_id'] for r in c['refs']) in existing_members:
@@ -194,7 +237,21 @@ def _review(db, volume_id, state):
     def order(c):
         numbers = [int(r['number']) for r in c['refs'] if any(m['parent'] for m in r['matches'])]
         return (min(numbers) if numbers else 10**9, c['published'], c['title'])
+    suggested = {c['isbn'] for c in candidates}
+    review_candidates = [c for c in review_candidates if c['isbn'] not in suggested]
+    # Listing metadata can still be useful if all exact-edition providers
+    # fail. Show it distinctly; never infer format, run, or issue membership.
+    review_isbns = {c['isbn'] for c in review_candidates}
+    for isbn, hint in state.get('hint_metadata', {}).items():
+        if (isbn in state['seen'] and isbn not in suggested | review_isbns | existing_isbns
+                and state['provider_results'].get('isbn:' + isbn) == 'No exact edition available'
+                and not any(p['isbn'] == isbn for p in state['products'])):
+            review_candidates.append(dict(hint, edition='unknown', usable=False,
+                                          listing_only=True, volume=None))
     return dict(data, candidates=sorted(candidates, key=order),
+                review_candidates=review_candidates, already_saved=len(known),
+                failed_isbns=sum(1 for k,v in state.get('provider_results', {}).items()
+                                 if k.startswith('isbn:') and v.startswith('No exact')),
                 started=state['started'], more=bool(state['sources'] or state['hints']),
                 scanned=len(state['seen']), queued=len(state['hints']),
                 provider_results=state.get('provider_results', {}),
@@ -226,19 +283,35 @@ def advance(db, volume_id, body):
             state = _new(state['rejected'])
         state['started'] = True
         title, year = db.execute('SELECT title,year FROM volumes WHERE id=?', (volume_id,)).fetchone()
-        deadline = monotonic() + 15
+        state.setdefault('known', [])
+        state.setdefault('retries', {})
+        state.setdefault('hint_metadata', {})
+        known_isbns = {b['isbn'] for b in read_books(db, parent) if b['isbn']}
+        deadline = monotonic() + 22
         # One bounded listing plus a small number of individually checked ISBNs.
         # A provider failure is reported, not retried indefinitely.
         if state['sources'] and len(state['hints']) < 12 and len(state['seen']) < LIMIT:
             source = state['sources'].pop(0)
             try:
                 seed = next((b['isbn'] for b in read_books(db, parent) if b['isbn']), None)
-                hints = _hints(source, title, year, deadline, seed=seed)
+                details = {}
+                hints = _hints(source, title, year, deadline, seed=seed, details=details)
+                for isbn in hints:
+                    try:
+                        normalized = catalog.code(isbn)
+                    except (ValueError, TypeError):
+                        continue
+                    if normalized in details and len(state['hint_metadata']) < LIMIT:
+                        state['hint_metadata'].setdefault(normalized, details[normalized])
                 state.setdefault('provider_results', {})[source] = f'{len(hints)} ISBN hints'
                 for hint in hints:
                     try:
                         isbn = catalog.code(hint)
                     except (ValueError, TypeError):
+                        continue
+                    if isbn in known_isbns:
+                        if isbn not in state['known']:
+                            state['known'].append(isbn)
                         continue
                     if isbn not in state['hints'] and isbn not in state['seen']:
                         state['hints'].append(isbn)
@@ -253,16 +326,31 @@ def advance(db, volume_id, body):
                 notice = source.split(':')[0] + ': ' + reason
                 if notice not in state['notices']:
                     state['notices'].append(notice)
-        for _ in range(3):
-            if not state['hints'] or monotonic() > deadline - 5:
+        # Listings and product lookups get separate bounded time budgets.
+        # Do not spend a product's whole budget on the preceding listing.
+        if monotonic() > deadline - 12:
+            lookup_count = 0
+        else:
+            lookup_count = 2
+        for _ in range(lookup_count):
+            if not state['hints'] or monotonic() > deadline - 12:
                 break
             isbn = state['hints'].pop(0)
+            if isbn in known_isbns:
+                if isbn not in state['known']:
+                    state['known'].append(isbn)
+                continue
             products, notices = catalog.lookup(isbn, deadline=deadline)
+            if not products and any('time limit' in n or 'timed out' in n for n in notices) and not state['retries'].get(isbn):
+                state['retries'][isbn] = 1
+                state['hints'].append(isbn)
+                break
             state['seen'].append(isbn)
-            if not products and not notices:
-                state.setdefault('provider_results', {})['isbn:' + isbn] = 'No exact edition found'
+            state['provider_results']['isbn:' + isbn] = (
+                'Exact edition with contents' if any(p['contents'] for p in products) else
+                'Exact edition without contents' if products else 'No exact edition available')
             for p in products:
-                if p['edition'] == 'paperback' and p['distributor'] and p['contents'] and not SKIP.search(p['title']):
+                if p['edition'] == 'paperback' and not SKIP.search(p['title']):
                     state['products'].append(p)
             for notice in notices:
                 if notice not in state['notices']:

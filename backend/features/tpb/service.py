@@ -5,9 +5,9 @@ from dataclasses import asdict
 from sqlite3 import Cursor
 from typing import List, Optional
 
-from backend.features.tpb.books import (Definition, positive, read_books,
+from backend.features.tpb.books import (Conflict, Definition, positive, read_books,
                                         save_book)
-from backend.features.tpb.library import reference_cv, resolve
+from backend.features.tpb.library import extra_requirements, reference_cv, resolve
 from backend.features.tpb.storage import builds, jobs
 
 
@@ -51,14 +51,20 @@ def shelf(db: Cursor, volume_id: int, book_id: Optional[int] = None) -> List[dic
             book['job'] = tasks[book['id']]
         if book['id'] in artifacts:
             book['build'] = artifacts[book['id']]
-    return [_describe(book, items) for book in books]
+    result = []
+    for book in books:
+        described = _describe(book, items)
+        if book.get('missing_extras'):
+            described['extra_requirements'] = extra_requirements(db, book)
+        result.append(described)
+    return result
 
 
 def manual_book(db: Cursor, volume_id: int, data: dict, *, preview: bool,
                 book_id: Optional[int] = None) -> dict:
     fields = {'title', 'volume', 'isbn', 'issues'}
     if book_id is not None:
-        fields.add('revision')
+        fields.update(('revision', 'extra_choices'))
     if not isinstance(data, dict) or data.keys() - fields:
         raise ValueError('Invalid book fields')
     refs = data.get('issues')
@@ -75,7 +81,30 @@ def manual_book(db: Cursor, volume_id: int, data: dict, *, preview: bool,
     result = _describe(asdict(book), items)
     if not preview:
         revision = data.get('revision')
-        result['id'] = save_book(db, book, book_id, revision)
-        result['revision'] = (revision or 0) + 1
+        db.execute('SAVEPOINT tpb_manual')
+        try:
+            db.execute('UPDATE tpb_books SET revision=revision WHERE 0')
+            if book_id is not None and 'extra_choices' in data:
+                info = db.execute('SELECT metadata FROM tpb_details WHERE book_id=?', (book_id,)).fetchone()
+                metadata = json.loads(info[0]) if info else {}
+                required = extra_requirements(db, metadata)
+                choices = data['extra_choices']
+                if (not required or not isinstance(choices, list) or len(choices) != len(required)
+                        or any(type(cv) is not int for cv in choices) or len(set(choices)) != len(choices)
+                        or any(cv not in book.issues or cv not in {o['comicvine_id'] for o in r['matches']}
+                               for cv, r in zip(choices, required))):
+                    raise Conflict('Confirm every extra issue and its series before saving')
+                metadata.pop('missing_extras', None)
+                # Explicit operator review, not a publisher-certified page order.
+                metadata['confidence'] = 'manual'
+                db.execute('UPDATE tpb_details SET metadata=? WHERE book_id=?',
+                           (json.dumps(metadata), book_id))
+            result['id'] = save_book(db, book, book_id, revision)
+            result['revision'] = (revision or 0) + 1
+        except BaseException:
+            db.execute('ROLLBACK TO tpb_manual')
+            raise
+        finally:
+            db.execute('RELEASE tpb_manual')
     return result
 

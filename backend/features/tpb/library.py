@@ -156,3 +156,47 @@ def resolve(db: Cursor, ids: Iterable[int]) -> Dict[int, dict]:
         result[cv]['verified_tpb_ids'] = sorted(set(sources.values()))
         result[cv]['owned'] = True
     return result
+
+
+
+def extra_requirements(db, metadata):
+    """Resolve portable extra references without guessing a run or reading order.
+
+    A mismatched year can be reviewed explicitly (e.g. a resumed series).
+    Unparseable notes remain unresolved rather than disappearing.
+    """
+    raw = metadata.get('missing_extras') or ''
+    if not isinstance(raw, str):
+        return []
+    requirements = []
+    for label in dict.fromkeys(x.strip() for x in raw.split(';') if x.strip()):
+        m = re.fullmatch(r'(.+?)\s*#\s*(\d{1,6})', label)
+        options = []
+        year = None
+        name = label
+        number = ''
+        if m:
+            name, number = m.groups()
+            run = re.fullmatch(r'(.+?)\s*\((\d{4})\)', name)
+            if run:
+                name, year = run[1], int(run[2])
+            rows = db.execute("""
+                SELECT i.comicvine_id, v.title, v.year, i.issue_number, v.special_version
+                FROM volumes v JOIN issues i ON i.volume_id=v.id
+                WHERE v.title=? COLLATE NOCASE AND i.issue_number=? COLLATE NOCASE
+                LIMIT 101
+            """, (name.strip(), number)).fetchall()
+            if len(rows) <= 100:
+                options = [dict(comicvine_id=cv, series_name=title, year=run_year,
+                                number=num, exact_year=year is None or year == run_year)
+                           for cv, title, run_year, num, special in rows
+                           if issue_kind(title, num, special) not in ('tpb','hard-cover','omnibus')]
+        exact = [o for o in options if o['exact_year']]
+        requirements.append(dict(label=label, series_name=name, year=year, number=number,
+                                 matches=options, selected_cv=exact[0]['comicvine_id'] if len(exact) == 1 else None))
+    items = resolve(db, (o['comicvine_id'] for r in requirements for o in r['matches']))
+    for requirement in requirements:
+        requirement['matches'] = [dict(items[o['comicvine_id']], exact_year=o['exact_year'])
+                                  for o in requirement['matches']]
+        requirement['item'] = items.get(requirement['selected_cv'])
+    return requirements

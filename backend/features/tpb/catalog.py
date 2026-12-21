@@ -84,8 +84,10 @@ def read(url, limit=4 * 1024**2, timeout=5):
             while True:
                 block = response.read1(min(65536, limit + 1 - len(result)))
                 result.extend(block)
-                if len(result) > limit or monotonic() > deadline:
-                    raise ValueError('Catalog response exceeded limits')
+                if len(result) > limit:
+                    raise ValueError('Response exceeds size limit')
+                if monotonic() > deadline:
+                    raise ValueError('Provider response timed out')
                 if not block:
                     return bytes(result)
     except HTTPError as exc:
@@ -290,19 +292,21 @@ def lookup(isbn, deadline=None):
 
     def fetch(url):
         if deadline is None:
-            return read(url)
+            return read(url, limit=8 * 1024**2, timeout=9)
         remaining = deadline - monotonic()
         if remaining < .25:
             raise ValueError('Search time limit reached')
-        return read(url, timeout=min(5, remaining))
+        return read(url, limit=8 * 1024**2, timeout=min(9, remaining))
 
     # One explicit ISBN, no search expansion. Keep different contents for review.
     for host in MIRRORS:
-        if host == MIRRORS[-1] and any(p['contents'] for p in products):
+        if (host == MIRRORS[-1] or deadline is not None) and any(p['contents'] for p in products):
             break
         url = f'https://{host}/book/?isbn={isbn}'
         try:
             item = parse_product(fetch(url), isbn, url)
+            if not item:
+                notices.append(f'{host}: No exact edition header found')
             if item and not any((p['title'], p['edition'], p['contents']) ==
                                 (item['title'], item['edition'], item['contents']) for p in products):
                 products.append(item)
@@ -326,7 +330,9 @@ def lookup(isbn, deadline=None):
             notices.append('Google Books: no usable response')
     result = products, notices
     with _guard:
-        _cache[isbn] = (monotonic() + (3600 if products else 90), result)
+        # A request that ran out of its batch budget is not a negative lookup.
+        if products or not any('time limit' in n or 'timed out' in n for n in notices):
+            _cache[isbn] = (monotonic() + (3600 if products else 90), result)
         while len(_cache) > 64:
             _cache.popitem(last=False)
     return result

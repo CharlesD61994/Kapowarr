@@ -112,3 +112,36 @@ class BoundariesTests(LibraryFixture):
         self.assertEqual(books[7]['issues'][-1]['number'], '40')
         self.apply(self.request(suffix=self.path))
         self.assertEqual([b['revision'] for b in self.request()], [1]*8)
+
+    def test_extra_rows_report_owned_missing_and_unresolved_runs(self):
+        data = [dict(title='Event', issue_range=[1,1], missing_extras=[
+            'Action Comics (2016) #1', 'Action Comics (2023) #1', 'Superman Special #1'])]
+        self.apply(data)
+        book = self.request()[0]
+        owned, mismatch, absent = book['extra_requirements']
+        self.assertEqual(owned['item']['comicvine_id'], 502)
+        self.assertTrue(owned['item']['owned'])
+        self.assertIsNone(mismatch['item'])
+        self.assertEqual({m['comicvine_id'] for m in mismatch['matches']}, {502,503})
+        self.assertIsNone(absent['item'])
+        self.request('POST', '/1/assemble', status=409)
+        self.paths[1].unlink()
+        self.assertFalse(self.request()[0]['extra_requirements'][0]['item']['owned'])
+        # New series scan makes the previously unresolved identity available.
+        self.db.execute("UPDATE volumes SET title='Superman Special',year=2024 WHERE id=3")
+        self.assertEqual(self.request()[0]['extra_requirements'][2]['item']['comicvine_id'], 503)
+        self.assertEqual(self.request()[0]['issues'][0]['comicvine_id'], 501)
+
+    def test_confirm_extra_choices_is_atomic_and_preserves_order(self):
+        self.apply([dict(title='Event', issue_range=[1,1], edition='TPB',
+                         missing_extras=['Action Comics (2016) #1'])])
+        body = dict(title='Event', isbn='', volume=None, revision=1,
+                    issues=[{'comicvine_id':502}, {'comicvine_id':501}], extra_choices=[503])
+        self.request('PUT', '/1', body, 409)
+        self.assertIn('missing_extras', self.request()[0])
+        self.request('PUT', '/1', dict(body, extra_choices=[502]))
+        book = self.request()[0]
+        self.assertNotIn('missing_extras', book)
+        self.assertEqual(book['owned_count'], 2)
+        self.assertEqual([i['comicvine_id'] for i in book['issues']], [502,501])
+        self.assertEqual(book['edition'], 'paperback')

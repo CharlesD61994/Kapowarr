@@ -17,7 +17,7 @@ from backend.features.tpb.books import Conflict, positive, read_books
 from backend.features.tpb.covers import get_cover
 from backend.features.tpb.library import resolve, source_root
 from backend.features.tpb.service import _series
-from backend.features.tpb.storage import (archive_path, db_path, memberships,
+from backend.features.tpb.storage import (archive_path, builds, db_path, memberships,
                                           private_root, unchanged)
 
 _guard = Lock()
@@ -39,6 +39,8 @@ def enqueue(db, volume_id, book_id, action):
         if not books:
             raise LookupError('No TPBs found')
         queued = []
+        skipped = []
+        artifacts = builds(db, books[0]['series_cv']) if book_id is None else {}
         for book in books:
             key, rev = book['id'], book['revision']
             if db.execute("""
@@ -51,6 +53,25 @@ def enqueue(db, volume_id, book_id, action):
                 SELECT 1 FROM tpb_builds WHERE book_id=? AND revision=?
             """, (key, rev)).fetchone():
                 raise Conflict('No verified assembly to restore')
+            if action == 'assemble':
+                row = db.execute('SELECT metadata FROM tpb_details WHERE book_id=?', (key,)).fetchone()
+                meta = json.loads(row[0]) if row else {}
+                built = artifacts.get(key, {})
+                if meta.get('missing_extras'):
+                    reason = 'Review and confirm every extra issue and its reading order before assembly'
+                elif meta.get('confidence') == 'estimated':
+                    reason = 'Review estimated boundaries before assembly'
+                elif built.get('verified') and len(built['recovered']) != len(book['issues']):
+                    reason = 'Already assembled'
+                elif not all(v['owned'] for v in resolve(db, book['issues']).values()):
+                    reason = 'Missing local issues'
+                else:
+                    reason = None
+                if reason:
+                    if book_id is not None:
+                        raise Conflict(reason)
+                    skipped.append(dict(id=key, title=book['title'], reason=reason))
+                    continue
             db.execute('DELETE FROM tpb_cover_updates WHERE book_id=?', (key,))
             db.execute("""
                 INSERT OR REPLACE INTO tpb_jobs(book_id, revision, action, status, total)
@@ -63,8 +84,9 @@ def enqueue(db, volume_id, book_id, action):
     finally:
         db.execute('RELEASE tpb_enqueue')
     db.connection.commit()
-    _start(path)
-    return {'queued': queued}
+    if queued:
+        _start(path)
+    return {'queued': queued, 'skipped': skipped} if book_id is None else {'queued': queued}
 
 
 def resume(db):
@@ -303,6 +325,8 @@ def _execute(db, job):
                 raise ValueError('Native issue associations changed during assembly')
         db.execute('UPDATE tpb_jobs SET staged=? WHERE book_id=?', (sha, key))
 
+    if action == 'assemble' and book.get('missing_extras'):
+        raise ValueError('Confirm every extra issue and its reading order before assembly')
     if action != 'check':
         root.mkdir(mode=0o700, exist_ok=True)
         archive.fsync_directory(root.parent)

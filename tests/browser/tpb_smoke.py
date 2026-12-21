@@ -274,6 +274,32 @@ def smoke(browser, width):
         assert page.eval_on_selector('#tpb-panel', 'el => el.scrollWidth <= el.clientWidth')
         page.click('#tpb-map-cancel')
         assert page.locator('#tpb-books > article').count() == 3
+        # Previously imported missing_extras must now be real review rows.
+        endpoint = '/api/volumes/1/tpbs/boundaries?api_key=' + key
+        data = client.get(endpoint).json['result']
+        data['books'].append(dict(title='Imported extra issues', issue_range=[2,2],
+                                  missing_extras=['Action Comics (2023) #1', 'Action Comics (2023) #2']))
+        token = client.post(endpoint, json=data).json['result']['token']
+        response = client.put(endpoint, json={'map':data, 'token':token})
+        assert response.status_code == 200, response.data
+        response.close()
+        page.reload()
+        extra = page.locator('#tpb-books > article').filter(has_text='Imported extra issues')
+        extra.get_by_text('1 / 3 owned').wait_for()
+        assert extra.get_by_role('button', name='Assemble', exact=True).count() == 0
+        extra.get_by_role('button', name='Show issues in Imported extra issues').click()
+        assert extra.locator('ol li').count() == 3
+        assert 'Owned' in extra.locator('ol li').nth(1).inner_text()
+        extra.get_by_role('button', name='Manual search Action Comics (2023) #2').click()
+        page.get_by_text('No matching results.', exact=True).wait_for()
+        page.keyboard.press('Escape')
+        extra.get_by_role('button', name='Review extra issues').click()
+        assert page.locator('#tpb-order li').count() == 3
+        page.get_by_role('button', name='Up Action Comics (2023) #1').click()
+        page.click('#tpb-submit')
+        page.get_by_text('Save TPB', exact=True).click()
+        extra.get_by_text('1 / 3 owned').wait_for()
+        assert extra.get_by_role('button', name='Review extra issues').count() == 0
         # Dark mode remains themed without changing cover colors.
         page.evaluate("document.documentElement.classList.add('dark-mode')")
         assert page.eval_on_selector('#tpb-panel', 'el => el.scrollWidth <= el.clientWidth')

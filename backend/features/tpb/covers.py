@@ -141,9 +141,14 @@ class _Links(HTMLParser):
         self.feed(raw.decode('utf-8', errors='replace'))
 
     def handle_starttag(self, tag, attrs):
+        if tag == 'img' and self.current:
+            alt = dict(attrs).get('alt') or ''
+            if alt:
+                self.current[1].append(alt)
         if tag != 'a':
             return
-        url = urlsplit(dict(attrs).get('href') or '')
+        values = dict(attrs)
+        url = urlsplit(values.get('href') or '')
         self.current = None
         if url.netloc not in ('', 'prhcomics.com') or url.path.rstrip('/') not in ('', 'book', '/book'):
             return
@@ -154,7 +159,7 @@ class _Links(HTMLParser):
             except ValueError:
                 pass
         self.codes.extend(codes)
-        self.current = (codes, [])
+        self.current = (codes, [values.get('title') or ''])
 
     def handle_data(self, text):
         if self.current:
