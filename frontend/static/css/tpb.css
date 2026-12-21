@@ -367,7 +367,6 @@
 #tpb-panel .tpb-catalog-candidate label { display: flex; flex-direction: column; gap: .25rem; margin-block: .3rem; }
 #tpb-panel .tpb-catalog-candidate select { width: 100%; min-width: 0; }
 #tpb-panel .tpb-catalog-candidate button { margin: .3rem .3rem .15rem 0; }
-#tpb-panel #tpb-scan-status { margin-block: .6rem; }
 
 /* A single scrolling content surface; avoid flex redistribution and Safari's
    backdrop-filter compositor repainting the entire shelf on every job tick. */

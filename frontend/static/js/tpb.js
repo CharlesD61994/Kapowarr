@@ -235,13 +235,14 @@ function setupTPBs(parent, apiKey, initialShelf) {
 				const id = coverBatch.ids.shift();
 				coverBatch.index++;
 				const book = shelfBooks.find(b => b.id === id);
-				if (book && !book.cover && !['queued', 'running'].includes(book.job?.status)) {
+				if (book && (coverBatch.all || !book.cover) && !['queued', 'running'].includes(book.job?.status)) {
 					await coverLookup(book);
+					mounted.get(id)?.entry.querySelector('.tpb-cover-review')?.scrollIntoView({block: 'center'});
 					return;
 				}
 			}
 			coverBatch = null;
-			message.textContent = 'Cover review complete.';
+			notify('Cover review complete.');
 		}
 		await shelf();
 	}
@@ -973,6 +974,7 @@ function setupTPBs(parent, apiKey, initialShelf) {
         } else if (!result.length) readingItems = [];
         el('find-covers').disabled = !result.some(book => !book.cover &&
             !['queued', 'running'].includes(book.job?.status));
+        el('review-covers').disabled = !result.some(book => !['queued', 'running'].includes(book.job?.status));
         const grouped = new Set(result.flatMap(book => displayIssues(book)
             .filter(item => item.volume_id === parent.id && item.issue_id).map(item => item.issue_id)));
         const rows = [...document.querySelectorAll('#issues-list tr[data-id]')];
@@ -1051,12 +1053,14 @@ function setupTPBs(parent, apiKey, initialShelf) {
             (!result.queued.length && !result.skipped.length ? ' · No new indexed TPBs found' : '');
     });
 	el('all').onclick = () => run(() => start('/assemble'));
-	el('find-covers').onclick = () => run(async () => {
-		const ids = shelfBooks.filter(book => !book.cover &&
+	const reviewCovers = all => run(async () => {
+		const ids = shelfBooks.filter(book => (all || !book.cover) &&
 			!['queued', 'running'].includes(book.job?.status)).map(book => book.id);
-		coverBatch = {ids, index: 0, total: ids.length};
+		coverBatch = {ids, index: 0, total: ids.length, all};
 		await nextCover();
 	});
+	el('find-covers').onclick = () => reviewCovers(false);
+	el('review-covers').onclick = () => reviewCovers(true);
 	for (const action of el('shelf-menu').querySelectorAll('button')) {
 		action.addEventListener('click', () => { el('shelf-menu').open = false; });
 	}
@@ -1216,7 +1220,6 @@ function setupTPBs(parent, apiKey, initialShelf) {
 		raw.oninput();
 		showMap(parseMap());
 		el('isbn-results').replaceChildren();
-		el('scan-status').textContent = '';
 		el('lookup-code').value = '';
 		el('json').open = false;
 	}
