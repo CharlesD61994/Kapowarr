@@ -418,7 +418,9 @@ def smoke(browser, width):
         page.click('#tpb-submit')
         page.get_by_text('Save TPB', exact=True).click()
         extra.get_by_text('1 / 3 owned').wait_for()
-        assert extra.get_by_role('button', name='Review extra issues').count() == 0
+        # Ownership text was already identical before the asynchronous save.
+        # Wait for the refreshed card to confirm the boundary review was saved.
+        expect(extra.get_by_role('button', name='Review extra issues')).to_have_count(0)
         # An exact hardcover ISBN must retain every known and not-yet-cataloged issue.
         page.click('#tpb-new')
         page.fill('#tpb-lookup-code', future_product['isbn'])
