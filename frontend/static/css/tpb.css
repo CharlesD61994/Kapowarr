@@ -377,6 +377,36 @@
 #tpb-panel .tpb-collected .tpb-menu-content { min-width: 11rem; }
 #tpb-status:empty { display: none; }
 
+/* Series-wide controls remain available even when all issues are collected. */
+#issue-monitoring-actions {
+    flex: 0 0 auto;
+    padding: .85rem clamp(1rem, 3.75vw, 2rem) 0;
+    color: var(--text-color);
+}
+#issue-monitoring-actions .issue-monitoring-buttons {
+    display: flex;
+    flex-wrap: wrap;
+    gap: .5rem;
+}
+#issue-monitoring-actions button {
+    min-height: 44px;
+    padding: .5rem .75rem;
+    border: 1px solid var(--border-color);
+    border-radius: .4rem;
+    color: inherit;
+    background: var(--foreground-color);
+    font: inherit;
+}
+#issue-monitoring-actions button:not(:disabled):hover {
+    border-color: var(--accent-color);
+}
+#issue-monitoring-actions button:disabled {
+    opacity: .45;
+    cursor: default;
+}
+#issue-monitoring-status { margin-top: .5rem; }
+#issue-monitoring-status:empty { display: none; }
+
 /* Mobile Safari changes the visible viewport as its address bar moves.
    Let the document scroll naturally instead of clipping the shelf inside a
    fixed 100dvh nested scroller. Keep the familiar navigation in view. */

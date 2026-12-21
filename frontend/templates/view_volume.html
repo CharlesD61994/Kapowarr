@@ -4,12 +4,12 @@
 {% block css %}
 	<link rel="stylesheet" href="{{ url_for('static', filename='css/window.css') }}">
 	<link rel="stylesheet" href="{{ url_for('static', filename='css/view_volume.css') }}">
-	<link rel="stylesheet" href="{{ url_for('static', filename='css/tpb.css', v='mobile-shelf-2') }}">
+	<link rel="stylesheet" href="{{ url_for('static', filename='css/tpb.css', v='issue-monitoring-1') }}">
 {% endblock %}
 {% block js %}
 	<script src="{{ url_for('static', filename='js/tpb.js', v='mobile-shelf-2') }}" defer></script>
 	<script src="{{ url_for('static', filename='js/window.js') }}" defer></script>
-	<script src="{{ url_for('static', filename='js/view_volume.js', v='mobile-shelf-2') }}" defer></script>
+	<script src="{{ url_for('static', filename='js/view_volume.js', v='issue-monitoring-1') }}" defer></script>
 {% endblock %}
 
 {% block pre_build_rows %}
@@ -433,6 +433,13 @@
 				</div>
 				<section id="volume-description-mobile" class="description" aria-label="Description"></section>
 			</div>
+			<section id="issue-monitoring-actions" aria-label="Issue monitoring">
+				<div class="issue-monitoring-buttons">
+					<button type="button" id="monitor-all-issues" disabled>Monitor all issues</button>
+					<button type="button" id="unmonitor-all-issues" disabled>Unmonitor all issues</button>
+				</div>
+				<p id="issue-monitoring-status" role="status"></p>
+			</section>
 			{% include "tpb.html" %}
 			<h2 id="tpb-uncollected" hidden>Uncollected issues</h2>
 			<div class="issues-table-container icon-text-color tpb-initializing" id="volume-issues">

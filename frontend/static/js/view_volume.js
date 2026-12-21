@@ -54,6 +54,50 @@ const enqueueFailureReasonMap = {
     link_rate_limited: "Download link rate limited"
 }
 
+const monitorAllIssues = document.querySelector('#monitor-all-issues');
+const unmonitorAllIssues = document.querySelector('#unmonitor-all-issues');
+const issueMonitoringStatus = document.querySelector('#issue-monitoring-status');
+let bulkMonitoringPending = false;
+let individualMonitoringPending = 0;
+
+function issueFlags() {
+    return [...ViewEls.issues_list.querySelectorAll('.issue-monitored button')];
+}
+
+function updateBulkMonitoringButtons() {
+    const flags = issueFlags();
+    const busy = bulkMonitoringPending || individualMonitoringPending > 0;
+    monitorAllIssues.disabled = busy || !flags.some(flag => flag.dataset.monitored !== 'true');
+    unmonitorAllIssues.disabled = busy || !flags.some(flag => flag.dataset.monitored === 'true');
+}
+
+async function setAllIssueMonitoring(apiKey, monitored) {
+    if (bulkMonitoringPending || individualMonitoringPending) return;
+    bulkMonitoringPending = true;
+    const flags = issueFlags();
+    updateBulkMonitoringButtons();
+    flags.forEach(flag => flag.disabled = true);
+    issueMonitoringStatus.textContent = 'Updating issue monitoring…';
+    try {
+        // The existing native scheme updates only issues in this volume.
+        await sendAPI('PUT', `/volumes/${volume_id}`, apiKey, {}, {
+            monitoring_scheme: monitored ? 'all' : 'none'
+        });
+        for (const flag of flags) {
+            flag.dataset.monitored = monitored;
+            new IssueEntry(Number(flag.dataset.id), apiKey, flag.closest('tr')).setMonitorIcon();
+        }
+        issueMonitoringStatus.textContent = monitored ? 'All issues monitored.' : 'All issues unmonitored.';
+        window.dispatchEvent(new Event('kapowarr:issues-updated'));
+    } catch (_) {
+        issueMonitoringStatus.textContent = 'Could not update issue monitoring. Please retry.';
+    } finally {
+        flags.forEach(flag => flag.disabled = false);
+        bulkMonitoringPending = false;
+        updateBulkMonitoringButtons();
+    }
+}
+
 //
 // Filling data
 //
@@ -87,20 +131,32 @@ class IssueEntry {
 			setIcon(
 				this.monitored,
 				icons.unmonitored,
-				'Issue is umonitored. Click to monitor.'
+				'Issue is unmonitored. Click to monitor.'
 			);
 		};
 	};
 
-	toggleMonitored() {
+	async toggleMonitored() {
+		if (bulkMonitoringPending || this.monitored.disabled) return;
 		const monitored = this.monitored.dataset.monitored !== 'true';
-		sendAPI('PUT', `/issues/${this.id}`, this.api_key, {}, {
-			'monitored': monitored
-		})
-		.then(response => {
+		this.monitored.disabled = true;
+		individualMonitoringPending++;
+		updateBulkMonitoringButtons();
+		issueMonitoringStatus.textContent = '';
+		try {
+			await sendAPI('PUT', `/issues/${this.id}`, this.api_key, {}, {
+				'monitored': monitored
+			});
 			this.monitored.dataset.monitored = monitored;
 			this.setMonitorIcon();
-		});
+			window.dispatchEvent(new Event('kapowarr:issues-updated'));
+		} catch (_) {
+			issueMonitoringStatus.textContent = 'Could not update issue monitoring. Please retry.';
+		} finally {
+			this.monitored.disabled = false;
+			individualMonitoringPending--;
+			updateBulkMonitoringButtons();
+		}
 	};
 
 	setDownloaded(downloaded) {
@@ -188,6 +244,7 @@ function fillTable(issues, api_key) {
 	};
     ViewEls.issues_list.replaceChildren(fragment);
     sortIssues();
+    updateBulkMonitoringButtons();
 };
 
 document.addEventListener('click', event => {
@@ -1001,6 +1058,8 @@ function showInfoWindow(window) {
 
 usingApiKey()
 .then(api_key => {
+	monitorAllIssues.onclick = () => setAllIssueMonitoring(api_key, true);
+	unmonitorAllIssues.onclick = () => setAllIssueMonitoring(api_key, false);
 	const volumeRequest = fetchAPI(`/volumes/${volume_id}`, api_key);
 	// Start the independent shelf request before building the native issue rows.
 	const initialShelf = fetchTPBShelf(volume_id, api_key);

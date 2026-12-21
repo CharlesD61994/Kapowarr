@@ -179,6 +179,35 @@ def smoke(browser, width):
         card.get_by_role('button', name='Hide issues in Crossroads').click()
         assert not card.locator('ol').is_visible()
 
+        # Bulk monitoring uses the native volume-scoped operation, including
+        # the grouped (hidden) issue, without changing the crossover series.
+        def volume_data(volume_id):
+            return client.get(f'/api/volumes/{volume_id}?api_key={key}').json['result']
+
+        before_volume = volume_data(1)
+        other_volume = volume_data(2)
+        flags = page.locator('#issues-list .issue-monitored button')
+        expect(page.locator('#unmonitor-all-issues')).to_be_disabled()
+        page.click('#monitor-all-issues')
+        expect(page.locator('#issue-monitoring-status')).to_have_text('All issues monitored.')
+        assert flags.evaluate_all("buttons => buttons.every(b => b.dataset.monitored === 'true')")
+        expect(page.locator('#monitor-all-issues')).to_be_disabled()
+        assert all(i['monitored'] for i in volume_data(1)['issues'])
+        page.click('#unmonitor-all-issues')
+        expect(page.locator('#issue-monitoring-status')).to_have_text('All issues unmonitored.')
+        assert flags.evaluate_all("buttons => buttons.every(b => b.dataset.monitored === 'false')")
+        expect(page.locator('#unmonitor-all-issues')).to_be_disabled()
+        assert volume_data(1) == before_volume
+        assert volume_data(2) == other_volume
+        assert not page.locator('#issues-list tr[data-id="1"]').is_visible()
+        # Individual flags still work and immediately enable the bulk action.
+        native.locator('.issue-monitored button').click()
+        expect(native.locator('.issue-monitored button')).to_have_attribute('data-monitored', 'true')
+        expect(page.locator('#unmonitor-all-issues')).to_be_enabled()
+        page.click('#unmonitor-all-issues')
+        expect(page.locator('#issue-monitoring-status')).to_have_text('All issues unmonitored.')
+        assert volume_data(1) == before_volume
+
         page.locator('#tpb-shelf-menu summary').click()
         with page.expect_download() as exported:
             page.click('#tpb-export')
