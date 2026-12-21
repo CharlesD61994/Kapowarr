@@ -136,19 +136,42 @@ class _Links(HTMLParser):
     def __init__(self, raw):
         super().__init__(convert_charrefs=True)
         self.codes = []
+        self.labels = []
+        self.current = None
         self.feed(raw.decode('utf-8', errors='replace'))
 
     def handle_starttag(self, tag, attrs):
         if tag != 'a':
             return
         url = urlsplit(dict(attrs).get('href') or '')
-        if url.netloc not in ('', 'prhcomics.com') or url.path.rstrip('/') != '/book':
+        self.current = None
+        if url.netloc not in ('', 'prhcomics.com') or url.path.rstrip('/') not in ('', 'book', '/book'):
             return
+        codes = []
         for code in parse_qs(url.query).get('isbn', []):
             try:
-                self.codes.append(catalog.code(code))
+                codes.append(catalog.code(code))
             except ValueError:
                 pass
+        self.codes.extend(codes)
+        self.current = (codes, [])
+
+    def handle_data(self, text):
+        if self.current:
+            self.current[1].append(text)
+
+    def handle_endtag(self, tag):
+        if tag == 'a' and self.current:
+            codes, parts = self.current
+            self.labels.extend((code, ' '.join(parts)) for code in codes)
+            self.current = None
+
+    def for_series(self, series):
+        title = catalog.norm(series)
+        preferred = [code for code, label in self.labels
+                     if title in catalog.norm(label) and not any(
+                         x in catalog.norm(label) for x in ('dc finest', 'omnibus', 'compendium', 'deluxe edition'))]
+        return list(dict.fromkeys(preferred or self.codes))
 
 
 def discover_isbns(series, book, deadline):

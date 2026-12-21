@@ -78,3 +78,37 @@ class BoundariesTests(LibraryFixture):
             boundaries(self.db, 1, self.map, token)
         self.db.connection.commit()
         self.assertEqual(self.request(), before)
+
+
+    def test_superman_portable_format_and_missing_extras(self):
+        # Same field shapes as the user's portable Superman map.
+        for n in range(2, 41):
+            self.db.execute("""INSERT INTO issues
+                (comicvine_id,volume_id,issue_number,calculated_issue_number)
+                VALUES (?,1,?,?)""", (600+n, str(n), n))
+        data = {'books': [
+            dict(title='Supercorp', volume=1, issue_range=[1,5], edition='TPB',
+                 isbn='9781779527967', publisher='DC Comics', language='en', published='2024-11-19'),
+            dict(title='The Chained', volume=2, issue_range=[6,12], edition='TPB', isbn='9781779525048'),
+            dict(title='House of Brainiac', issue_range=[13,15], edition='TPB', isbn='9781779527561',
+                 missing_extras=['Action Comics (1938) #1064', 'Superman: House of Brainiac Special #1']),
+            dict(title='The Dark Path', volume=3, issue_range=[16,18], edition='TPB', isbn='9781779528537',
+                 missing_extras=['Knight Terrors: Superman (2023) #1', 'Knight Terrors: Superman (2023) #2']),
+            dict(title='Rise of the Superwoman', volume=4, issue_range=[19,23], edition='TPB', isbn='9781799501817'),
+            dict(title='Love and Mercy', volume=5, issue_range=[24,27], edition='TPB', isbn='9781799503316'),
+            dict(title='DC K.O. Superman', volume=6, issue_range=[28,35], edition='TPB'),
+            dict(title='Reign of the Superboys - Prime Time', volume=7, issue_range=[36,40], edition='TPB',
+                 isbn='9781799510154')]}
+        self.request('POST', '', dict(title='Supercorp', volume=1, isbn='9781779527967',
+                    issues=[dict(comicvine_id=cv) for cv in (501,602,603,604,605)]), 201)
+        self.apply(data)
+        books = self.request()
+        self.assertEqual(len(books), 8)
+        self.assertEqual(books[0]['revision'], 1)
+        self.assertEqual(books[0]['edition'], 'paperback')
+        self.assertIn('Action Comics', books[2]['missing_extras'])
+        self.assertEqual(books[5]['issues'][0]['number'], '24')
+        self.assertEqual(books[6]['isbn'], '')
+        self.assertEqual(books[7]['issues'][-1]['number'], '40')
+        self.apply(self.request(suffix=self.path))
+        self.assertEqual([b['revision'] for b in self.request()], [1]*8)

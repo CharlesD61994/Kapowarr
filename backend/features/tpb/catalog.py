@@ -160,6 +160,9 @@ def parse_contents(series, line):
     """
     current, year = series, None
     refs = []
+    # Distributor descriptions sometimes end a precise issue list with a
+    # short marketing suffix. Accept only this narrow, non-issue wording.
+    line = re.sub(r",\s*the (?:full|complete) [\w :’'-]{1,80} story$", '', line, flags=re.I)
     line = re.sub(r'^the best[- ]?selling\s+', '', line.strip(), flags=re.I)
     line = re.sub(r'\s+issues?\s+(?=#)', ' ', line, flags=re.I)
     line = re.sub(r'(?<=\d)\s*,\s*and\s+', ', ', line, flags=re.I)
@@ -294,7 +297,9 @@ def lookup(isbn, deadline=None):
         return read(url, timeout=min(5, remaining))
 
     # One explicit ISBN, no search expansion. Keep different contents for review.
-    for host in MIRRORS[:2]:
+    for host in MIRRORS:
+        if host == MIRRORS[-1] and any(p['contents'] for p in products):
+            break
         url = f'https://{host}/book/?isbn={isbn}'
         try:
             item = parse_product(fetch(url), isbn, url)
@@ -338,6 +343,8 @@ def propose_products(db, volume_id, products, notices=(), isbn=None):
     series, year = db.execute('SELECT title, year FROM volumes WHERE id=?', (volume_id,)).fetchone()
     candidates = []
     for product in products:
+        if isbn is not None and product['isbn'] != isbn:
+            continue
         title = product['title']
         numbered = re.fullmatch(r'(.+?)\s+vol(?:ume)?\.?\s*0*(\d+)(?:\s*[:\-–—]\s*(.+))?', title, re.I)
         volume = int(numbered[2]) if numbered and norm(numbered[1]) == norm(series) else None

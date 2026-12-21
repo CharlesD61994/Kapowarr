@@ -19,7 +19,11 @@
 	<button type="button" id="tpb-stop-scan" hidden>Stop scan</button>
 	<fieldset id="tpb-map" hidden>
 		<legend>Book Boundaries</legend>
-		<p>Arrange books for this series. The reviewed list replaces the current shelf. Original files stay in place.</p>
+		<p>Review and reorder the complete TPB list. Original files stay in place.</p>
+        <div class="tpb-row">
+            <button type="button" id="tpb-map-import">Import JSON</button>
+            <button type="button" id="tpb-map-export">Export JSON</button>
+        </div>
 		<ol id="tpb-map-order"></ol>
         <details id="tpb-discovery">
             <summary>Discover TPBs</summary>
@@ -33,11 +37,6 @@
             <p id="tpb-scan-status" role="status"></p>
             <div id="tpb-scan-results"></div>
         </details>
-		<form id="tpb-isbn-lookup" class="tpb-fields">
-			<label>ISBN-10 or ISBN-13<input id="tpb-lookup-code" inputmode="text" maxlength="40" required></label>
-			<button>Find by ISBN</button>
-		</form>
-		<div id="tpb-isbn-results" aria-live="polite"></div>
 		<form id="tpb-range" class="tpb-fields">
 			<label>Book title<input required maxlength="230" name="bookTitle"></label>
 			<label>Volume (optional)<input type="number" name="volume" min="1" max="999999"></label>
@@ -55,6 +54,14 @@
 			<button id="tpb-map-cancel">Cancel</button>
 			<button id="tpb-map-submit" class="tpb-primary">Preview boundaries</button>
 		</div>
+	</fieldset>
+	<fieldset id="tpb-add-lookup" hidden>
+		<legend>Add a TPB by ISBN</legend>
+		<form id="tpb-isbn-lookup" class="tpb-fields">
+			<label>ISBN-10 or ISBN-13<input id="tpb-lookup-code" inputmode="text" maxlength="40" required></label>
+			<button>Find by ISBN</button>
+		</form>
+		<div id="tpb-isbn-results" aria-live="polite"></div>
 	</fieldset>
 	<form id="tpb-form" hidden>
 		<fieldset>

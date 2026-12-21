@@ -7,7 +7,8 @@ import hashlib
 import json
 import re
 from time import monotonic
-from urllib.parse import urlencode
+from html.parser import HTMLParser
+from urllib.parse import urlencode, urlsplit, parse_qs
 
 from backend.features.tpb import catalog
 from backend.features.tpb.books import Conflict, read_books
@@ -15,27 +16,90 @@ from backend.features.tpb.covers import _Links
 from backend.features.tpb.library import resolve
 from backend.features.tpb.service import _series
 
-SOURCES = ('publisher:1', 'google:0', 'publisher:2', 'open:1', 'google:20', 'publisher:3')
+SOURCES = ('author:1', 'publisher:1', 'open:1', 'google:0', 'publisher:2', 'open:2', 'google:20', 'publisher:3')
 LIMIT = 60
 SKIP = re.compile(r'\b(?:dc finest|omnibus|compendium|deluxe edition|box set|absolute edition)\b', re.I)
 
 
-def _hints(source, title, year, deadline):
+class _SearchForm(HTMLParser):
+    def __init__(self, raw):
+        super().__init__(convert_charrefs=True)
+        self.token = ''
+        self.feed(raw.decode('utf-8', errors='replace'))
+
+    def handle_starttag(self, tag, attrs):
+        values = dict(attrs)
+        if tag == 'input' and values.get('name') == '_wpnonce-search':
+            token = values.get('value') or ''
+            if re.fullmatch(r'[A-Za-z0-9_-]{1,128}', token):
+                self.token = token
+
+
+_search_token = ('', 0)
+
+
+def _publisher_listing(title, page, deadline):
+    # Pullbox reads the public WordPress search form before submitting it.
+    # Cache only its anonymous form field, never credentials or challenge cookies.
+    global _search_token
+    token, expiry = _search_token
+    if not token or expiry < monotonic():
+        html = catalog.read('https://prhcomics.com/', timeout=min(5, max(.25, deadline-monotonic())))
+        token = _SearchForm(html).token
+        if token:
+            _search_token = (token, monotonic() + 600)
+    params = {'s': title}
+    if token:
+        params['_wpnonce-search'] = token
+    path = '/' if page == '1' else f'/page/{page}/'
+    return 'https://prhcomics.com' + path + '?' + urlencode(params)
+
+
+class _AuthorLinks(HTMLParser):
+    def __init__(self, raw):
+        super().__init__(convert_charrefs=True)
+        self.ids = []
+        self.feed(raw.decode('utf-8', errors='replace'))
+
+    def handle_starttag(self, tag, attrs):
+        if tag != 'a':
+            return
+        url = urlsplit(dict(attrs).get('href') or '')
+        if url.netloc not in ('', 'prhcomics.com') or url.path.rstrip('/') not in ('/author', 'author'):
+            return
+        for value in parse_qs(url.query).get('authorid', []):
+            if re.fullmatch(r'[0-9]{1,12}', value) and value not in self.ids:
+                self.ids.append(value)
+
+
+def _hints(source, title, year, deadline, seed=None):
     provider, page = source.split(':')
     params = {}
-    if provider == 'publisher':
-        path = '/' if page == '1' else f'/page/{page}/'
-        url = 'https://prhcomics.com' + path + '?' + urlencode({'s': title})
+    if provider == 'author':
+        if not seed:
+            return []
+        raw = catalog.read('https://prhcomics.com/book/?isbn=' + catalog.code(seed),
+                           timeout=min(5, max(.25, deadline-monotonic())))
+        authors = _AuthorLinks(raw).ids
+        if not authors:
+            return []
+        url = 'https://prhcomics.com/author/?' + urlencode({'authorid': authors[0]})
+    elif provider == 'publisher':
+        url = _publisher_listing(title, page, deadline)
     elif provider == 'google':
         params = dict(q='intitle:"' + title + '"', maxResults=20, startIndex=page,
                       langRestrict='en', printType='books', orderBy='newest')
         url = 'https://www.googleapis.com/books/v1/volumes?' + urlencode(params)
     else:
+        query = 'title:"' + title.replace('"', '') + '" language:eng'
+        if year:
+            query += f' publish_year:[{year} TO *]'
         url = 'https://openlibrary.org/search.json?' + urlencode(dict(
-            title=title, fields='title,isbn,first_publish_year', limit=20, page=page, lang='en'))
+            q=query, fields='title,isbn,first_publish_year,publish_year', limit=40,
+            page=page, lang='en', sort='new'))
     raw = catalog.read(url, timeout=min(5, max(.25, deadline-monotonic())))
-    if provider == 'publisher':
-        return _Links(raw).codes[:24]
+    if provider in ('publisher', 'author'):
+        return _Links(raw).for_series(title)[:24]
     found = []
     obj = json.loads(raw)
     if provider == 'google':
@@ -48,17 +112,18 @@ def _hints(source, title, year, deadline):
             found.extend(i.get('identifier') for i in info.get('industryIdentifiers', [])
                          if i.get('type') in ('ISBN_10', 'ISBN_13'))
     else:
-        for doc in obj.get('docs', [])[:20]:
-            first = doc.get('first_publish_year')
-            if SKIP.search(str(doc.get('title', ''))) or (year and type(first) is int and first < year):
+        for doc in obj.get('docs', [])[:40]:
+            # A work can have older first publication and a recent edition;
+            # the exact ISBN lookup validates the individual edition later.
+            if SKIP.search(str(doc.get('title', ''))):
                 continue
-            found.extend(doc.get('isbn', [])[:3])
-    return found
+            found.extend(doc.get('isbn', [])[:6])
+    return list(dict.fromkeys(found))[:30]
 
 
 def _new(rejected=()):
     return dict(sources=list(SOURCES), hints=[], seen=[], products=[], notices=[],
-                rejected=list(rejected), started=False)
+                rejected=list(rejected), started=False, provider_results={})
 
 
 def _load(db, series_cv):
@@ -132,6 +197,7 @@ def _review(db, volume_id, state):
     return dict(data, candidates=sorted(candidates, key=order),
                 started=state['started'], more=bool(state['sources'] or state['hints']),
                 scanned=len(state['seen']), queued=len(state['hints']),
+                provider_results=state.get('provider_results', {}),
                 rejected=len(state['rejected']))
 
 
@@ -156,7 +222,7 @@ def advance(db, volume_id, body):
     elif action == 'restore':
         state['rejected'] = []
     else:
-        if action == 'restart':
+        if action == 'restart' or 'provider_results' not in state:
             state = _new(state['rejected'])
         state['started'] = True
         title, year = db.execute('SELECT title,year FROM volumes WHERE id=?', (volume_id,)).fetchone()
@@ -166,7 +232,10 @@ def advance(db, volume_id, body):
         if state['sources'] and len(state['hints']) < 12 and len(state['seen']) < LIMIT:
             source = state['sources'].pop(0)
             try:
-                for hint in _hints(source, title, year, deadline):
+                seed = next((b['isbn'] for b in read_books(db, parent) if b['isbn']), None)
+                hints = _hints(source, title, year, deadline, seed=seed)
+                state.setdefault('provider_results', {})[source] = f'{len(hints)} ISBN hints'
+                for hint in hints:
                     try:
                         isbn = catalog.code(hint)
                     except (ValueError, TypeError):
@@ -175,14 +244,23 @@ def advance(db, volume_id, body):
                         state['hints'].append(isbn)
                     if len(state['seen']) + len(state['hints']) >= LIMIT:
                         break
-            except (ValueError, OSError, TypeError, AttributeError, KeyError):
-                state['notices'].append(source.split(':')[0] + ': catalog search unavailable or rate limited')
+            except (ValueError, OSError, TypeError, AttributeError, KeyError) as exc:
+                # Report the actual request failure, once per provider/reason.
+                reason = str(exc) if isinstance(exc, ValueError) else 'Invalid catalog response'
+                if len(reason) > 180:
+                    reason = 'Invalid catalog response'
+                state.setdefault('provider_results', {})[source] = reason
+                notice = source.split(':')[0] + ': ' + reason
+                if notice not in state['notices']:
+                    state['notices'].append(notice)
         for _ in range(3):
             if not state['hints'] or monotonic() > deadline - 5:
                 break
             isbn = state['hints'].pop(0)
             products, notices = catalog.lookup(isbn, deadline=deadline)
             state['seen'].append(isbn)
+            if not products and not notices:
+                state.setdefault('provider_results', {})['isbn:' + isbn] = 'No exact edition found'
             for p in products:
                 if p['edition'] == 'paperback' and p['distributor'] and p['contents'] and not SKIP.search(p['title']):
                     state['products'].append(p)

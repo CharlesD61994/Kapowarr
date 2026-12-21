@@ -1,5 +1,7 @@
 """Discovery scenarios: no title-only matches, no writes to books, cross-series IDs."""
 from unittest.mock import patch
+from time import monotonic
+from urllib.parse import parse_qs, urlsplit
 
 from backend.features.tpb import catalog, discovery
 from Tbackend.features.tpb_library import LibraryFixture
@@ -73,3 +75,19 @@ class DiscoveryTests(LibraryFixture):
         self.assertFalse(result['more'])
         self.assertTrue(result['notices'])
         self.assertEqual(result['candidates'], [])
+
+    def test_publisher_search_uses_public_form_and_unique_isbns(self):
+        home = b'<form><input name="_wpnonce-search" value="public123"></form>'
+        listing = b'<a href="/book/?isbn=9781779525048">Superman Vol. 2</a>' * 30
+        with patch.object(discovery, '_search_token', ('', 0)), patch.object(catalog, 'read', side_effect=[home, listing]) as read:
+            self.assertEqual(discovery._hints('publisher:1', 'Superman', 2023, monotonic()+10), ['9781779525048'])
+        query = parse_qs(urlsplit(read.call_args_list[1].args[0]).query)
+        self.assertEqual(query['_wpnonce-search'], ['public123'])
+
+    def test_author_bibliography_from_existing_tpb(self):
+        seed = b'<a href="/author/?authorid=156427">Example writer</a>'
+        listing = b'<a href="/book/?isbn=9781779527561">Superman: House of Brainiac</a>'
+        with patch.object(catalog, 'read', side_effect=[seed, listing]) as read:
+            self.assertEqual(discovery._hints('author:1', 'Superman', 2023, monotonic()+10,
+                                            seed='9781779527967'), ['9781779527561'])
+        self.assertIn('/author/?authorid=156427', read.call_args_list[1].args[0])

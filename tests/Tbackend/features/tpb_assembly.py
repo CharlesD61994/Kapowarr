@@ -436,3 +436,19 @@ class AssemblyTests(LibraryFixture):
         self.assertIn('estimated', job['error'])
         self.assertFalse(list(self.output.glob('*.cbz')))
 
+
+    def test_import_metadata_preserves_assembled_archive(self):
+        self.run_job('assemble')
+        before = self.request()[0]
+        data = self.request(suffix='/boundaries')
+        data['books'][0].update(edition='TPB', publisher='DC Comics', isbn='9781779527967')
+        data['books'].append(dict(title='Next', volume=2, issue_range=[1,1], edition='TPB'))
+        preview = self.request('POST', '/boundaries', data)
+        self.assertIn('preserved', preview['books'][0]['notice'])
+        self.request('PUT', '/boundaries', dict(map=data, token=preview['token']))
+        books = self.request()
+        self.assertEqual(books[0]['id'], before['id'])
+        self.assertEqual(books[0]['revision'], before['revision'])
+        self.assertEqual(books[0]['build']['sha256'], before['build']['sha256'])
+        self.assertTrue(books[0]['build']['verified'])
+        self.assertEqual(len(books), 2)

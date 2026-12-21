@@ -1,5 +1,6 @@
 """Manual TPBs. Resolve from the native library on every read and preview."""
 
+import json
 from dataclasses import asdict
 from sqlite3 import Cursor
 from typing import List, Optional
@@ -38,7 +39,12 @@ def shelf(db: Cursor, volume_id: int, book_id: Optional[int] = None) -> List[dic
         SELECT c.book_id,c.width,c.height FROM tpb_covers c JOIN tpb_books b
         ON b.id=c.book_id AND b.revision=c.revision AND b.isbn=c.isbn WHERE b.series_cv=?
     """, (books[0]['series_cv'],))}
+    details = {row[0]: json.loads(row[1]) for row in db.execute("""
+        SELECT d.book_id,d.metadata FROM tpb_details d JOIN tpb_books b
+        ON b.id=d.book_id WHERE b.series_cv=?
+    """, (books[0]['series_cv'],))}
     for book in books:
+        book.update(details.get(book['id'], {}))
         if book['id'] in selected_covers:
             book['cover'] = selected_covers[book['id']]
         if book['id'] in tasks:

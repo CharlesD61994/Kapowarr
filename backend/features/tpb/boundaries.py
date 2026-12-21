@@ -35,6 +35,18 @@ def stable_id(isbn, collection_cv=None, title=''):
 def _metadata(raw, book):
     info = {k: v for k, v in raw.items() if k not in
             ('issues', 'issue_range', 'title', 'isbn', 'volume') and v is not None}
+    # Accept the portable TPB labels used by existing Pullbox/hand-written maps.
+    if isinstance(info.get('edition'), str):
+        edition = info['edition'].strip().lower().replace('-', ' ')
+        info['edition'] = {
+            'tpb': 'paperback', 'trade paperback': 'paperback', 'softcover': 'paperback',
+            'hard cover': 'hardcover', 'hc': 'hardcover',
+        }.get(edition, edition)
+    extras = info.get('missing_extras')
+    if isinstance(extras, list):
+        if len(extras) > 500 or any(not isinstance(x, str) or not x.strip() for x in extras):
+            raise ValueError('Invalid missing_extras')
+        info['missing_extras'] = '; '.join(extras)
     for key in TEXT_FIELDS & info.keys():
         if not isinstance(info[key], str) or len(info[key]) > 4000:
             raise ValueError('Invalid ' + key)
@@ -112,8 +124,11 @@ def _definitions(db, volume_id, series_cv, data):
         if count > 5000:
             raise ValueError('Maximum 5,000 issue references per map')
         book = Definition(series_cv, raw.get('title'), tuple(ids),
-                          raw.get('volume'), raw.get('isbn', ''))
-        info = _metadata(raw, book)
+                          raw.get('volume'), raw.get('isbn') or '')
+        try:
+            info = _metadata(raw, book)
+        except ValueError as exc:
+            raise ValueError(f'{book.title}: {exc}') from None
         if book.volume:
             if book.volume in volumes:
                 raise ValueError('Duplicate TPB volume')
@@ -159,6 +174,29 @@ def boundaries(db: Cursor, volume_id: int, data, token=None) -> dict:
     if len(existing) != len(old):
         raise Conflict('Resolve duplicate volume numbers before importing')
     proposed = list(_definitions(db, volume_id, series_cv, data))
+    # Importing bibliographic metadata must not invalidate a completed archive
+    # or change its revision. Match by the shelf's stable collection identity.
+    preserved = {}
+    adjusted = []
+    for book, info in proposed:
+        row = _portable(asdict(book), info)
+        previous = existing.get(_key(row))
+        if previous:
+            current, before = previous
+            if tuple(current['issues']) == book.issues:
+                built = db.execute(
+                    "SELECT 1 FROM tpb_builds WHERE book_id=? AND revision=? AND recovered='{}'",
+                    (current['id'], current['revision'])).fetchone()
+                if built:
+                    original = Definition(series_cv, current['title'], book.issues,
+                                          current['volume'], current['isbn'])
+                    # Do not change the title/ISBN embedded in an assembled archive.
+                    if original != book:
+                        preserved[_key(row)] = 'Existing assembled title and ISBN preserved'
+                    book = original
+                    info = {**{k: v for k, v in before.items() if k in FIELDS - {'title','isbn','volume','issues','issue_range'}}, **info}
+        adjusted.append((book, info))
+    proposed = adjusted
     items = resolve(db, (cv for book, _ in proposed for cv in book.issues))
     if any(i.get('kind') in ('tpb', 'omnibus', 'hard-cover') for i in items.values()):
         raise ValueError('A collection cannot be used as a single issue')
@@ -171,7 +209,8 @@ def boundaries(db: Cursor, volume_id: int, data, token=None) -> dict:
         for (book, info), row in zip(proposed, rows):
             previous = existing.get(_key(row))
             change = 'Add' if previous is None else 'Keep' if previous[1] == row else 'Update'
-            preview.append(dict(_describe(asdict(book), items), change=change, **info))
+            preview.append(dict(_describe(asdict(book), items), change=change,
+                                notice=preserved.get(_key(row), ''), **info))
         return dict(token=snapshot, books=preview, removed=[b['title'] for b in removed])
     if token != snapshot:
         raise Conflict('Series or draft changed. Preview again')
@@ -188,6 +227,7 @@ def boundaries(db: Cursor, volume_id: int, data, token=None) -> dict:
         for row in rows:
             previous = existing.get(_key(row))
             if previous and previous[1]['volume'] != row['volume']:
+                require_editable(db, previous[0]['id'])
                 db.execute('UPDATE tpb_books SET volume=NULL WHERE id=?', (previous[0]['id'],))
         for position, ((book, info), row) in enumerate(zip(proposed, rows)):
             previous = existing.get(_key(row))
@@ -196,7 +236,11 @@ def boundaries(db: Cursor, volume_id: int, data, token=None) -> dict:
             else:
                 current, before = previous
                 key = current['id']
-                if before != row:
+                if before != row and db.execute(
+                        "SELECT 1 FROM tpb_jobs WHERE book_id=? AND status IN ('queued','running')",
+                        (key,)).fetchone():
+                    raise Conflict('Wait for the active TPB operation: ' + current['title'])
+                if any(before[k] != row[k] for k in ('title', 'volume', 'isbn', 'issues')):
                     save_book(db, book, key, current['revision'])
             db.execute("""
                 INSERT OR REPLACE INTO tpb_details(book_id, position, metadata)
@@ -210,3 +254,4 @@ def boundaries(db: Cursor, volume_id: int, data, token=None) -> dict:
     finally:
         db.execute('RELEASE tpb_map')
     return {'saved': len(rows)}
+

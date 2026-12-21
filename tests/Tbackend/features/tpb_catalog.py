@@ -231,3 +231,10 @@ class CatalogTests(unittest.TestCase):
                 self.assertEqual(z.namelist(), ['000001.png'])
                 self.assertEqual(z.read('000001.png'), original)
             self.assertEqual(hashlib.sha256(first.read_bytes()).hexdigest(), sha)
+
+    def test_exact_lookup_rejects_different_isbn_and_handles_event_suffix(self):
+        product = catalog.parse_product(HTML, ISBN, URL)
+        self.assertEqual(catalog.propose_products(self.db, 1, [product], isbn='9781779525048')['candidates'], [])
+        refs = catalog.parse_contents('', 'Action Comics #1064-1066, Superman #13-15, and Superman: House of Brainiac Special #1, the full House of Brainiac story')
+        self.assertEqual(len(refs), 7)
+        self.assertEqual(refs[-1]['series_name'], 'Superman: House of Brainiac Special')

@@ -189,13 +189,15 @@ def smoke(browser, width):
         assert card.locator('ol').is_visible()
         assert card.get_by_role('link', name='Download issue').count() == 2
         assert page.eval_on_selector('#tpb-panel', 'p => p.scrollWidth <= p.clientWidth')
-        page.click('#tpb-boundaries')
+        page.click('#tpb-new')
+        assert not page.locator('#tpb-map').is_visible()
         page.fill('#tpb-lookup-code', '0-306-40615-2')
         page.get_by_role('button', name='Find by ISBN').click()
-        page.get_by_role('button', name='Add to draft').click()
-        page.get_by_text('Added to draft.', exact=False).wait_for()
-        page.click('#tpb-map-submit')
-        page.get_by_text('Confirm 2 books').click()
+        page.get_by_role('button', name='Use this TPB').click()
+        assert page.locator('#tpb-title').input_value() == 'Superman: Example Event'
+        assert page.locator('#tpb-order li').count() == 2
+        page.click('#tpb-submit')
+        page.get_by_text('Save TPB', exact=True).click()
         page.wait_for_selector('#tpb-books > article:nth-child(2)')
         event = page.locator('#tpb-books > article').filter(has_text='Superman: Example Event')
         event.locator('.tpb-menu summary').click()

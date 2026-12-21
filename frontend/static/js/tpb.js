@@ -6,7 +6,7 @@ function setupTPBs(parent, apiKey) {
 	const series = el('series');
 	const issue = el('issue');
 	const message = el('status');
-	let current, selected, reviewed, editing;
+	let current, selected, reviewed, editing, addMetadata, addPreview;
 	let pending = false;
 	const expanded = new Set();
 	const previouslyAssembled = new Set();
@@ -31,7 +31,7 @@ function setupTPBs(parent, apiKey) {
 	async function run(action) {
 		if (pending) return;
 		pending = true;
-		el('map').disabled = form.querySelector('fieldset').disabled = true;
+		el('map').disabled = el('add-lookup').disabled = form.querySelector('fieldset').disabled = true;
 		el('panel').setAttribute('aria-busy', 'true');
 		message.textContent = 'Loading…';
 		try {
@@ -39,9 +39,10 @@ function setupTPBs(parent, apiKey) {
 		} catch (error) {
 			const body = error instanceof Response ? await error.json().catch(() => null) : null;
 			message.textContent = body?.error || error.message || 'Could not load TPB data. Please retry.';
+            message.scrollIntoView({block: 'center'});
 		} finally {
 			if (message.textContent === 'Loading…') message.textContent = '';
-			el('map').disabled = form.querySelector('fieldset').disabled = false;
+			el('map').disabled = el('add-lookup').disabled = form.querySelector('fieldset').disabled = false;
 			el('panel').removeAttribute('aria-busy');
 			pending = false;
 			if (refreshOnRelease && form.hidden && el('map').hidden) {
@@ -296,6 +297,11 @@ function setupTPBs(parent, apiKey) {
 		const status = node('p', state);
 		status.className = assembled ? 'tpb-complete' : 'tpb-state';
 		info.append(status);
+        if (book.missing_extras) {
+            const extras = node('p', 'Extra issues not mapped: ' + book.missing_extras);
+            extras.className = 'tpb-error';
+            info.append(extras);
+        }
 		if ((!assembled && book.owned_count !== total) || busy) {
 			const progress = node('progress', '');
 			progress.max = Math.max(1, busy ? job.total : total);
@@ -460,6 +466,7 @@ function setupTPBs(parent, apiKey) {
 
 	function invalidate() {
 		reviewed = null;
+        addPreview = null;
 		el('review').replaceChildren();
 		el('submit').textContent = 'Preview';
 		el('submit').disabled = !selected.length;
@@ -505,18 +512,23 @@ function setupTPBs(parent, apiKey) {
 		series.value = parent.id;
 		await loadIssues();
 		editing = book;
-		selected = book ? [...book.issues] : [];
+        addMetadata = null;
+        el('add-lookup').hidden = !!book;
+        el('isbn-results').replaceChildren();
+        el('lookup-code').value = '';
+        el('map').hidden = true;
+        selected = book ? [...book.issues] : [];
 		el('title').value = book?.title || '';
 		el('volume').value = book?.volume || '';
 		el('isbn').value = book?.isbn || '';
 		renderOrder();
 		form.hidden = false;
 		el('actions').hidden = el('books').hidden = true;
-		el('title').focus();
+		if (book) el('title').focus();
 	}
 
 	function close() {
-		form.hidden = true;
+		form.hidden = el('add-lookup').hidden = true;
 		el('actions').hidden = el('books').hidden = false;
 		return shelf();
 	}
@@ -558,6 +570,7 @@ function setupTPBs(parent, apiKey) {
 		});
 	}
 	function openMap(text) {
+        form.hidden = el('add-lookup').hidden = true;
 		el('actions').hidden = el('books').hidden = true;
 		el('map').hidden = false;
 		el('json').open = true;
@@ -574,7 +587,7 @@ function setupTPBs(parent, apiKey) {
 	el('boundaries').onclick = () => run(async () => {
 		openMap(JSON.stringify((await fetchAPI(mapURL, apiKey)).result));
 	});
-	el('import').onclick = () => el('file').click();
+	el('map-import').onclick = el('import').onclick = () => el('file').click();
 	el('file').onchange = event => {
 		const file = event.target.files[0];
 		event.target.value = '';
@@ -583,7 +596,7 @@ function setupTPBs(parent, apiKey) {
 			openMap(await file.text());
 		});
 	};
-	el('export').onclick = () => run(async () => {
+	el('map-export').onclick = el('export').onclick = () => run(async () => {
 		const data = (await fetchAPI(mapURL, apiKey)).result;
 		const a = document.createElement('a');
 		a.href = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], {type: 'application/json'}));
@@ -616,12 +629,17 @@ function setupTPBs(parent, apiKey) {
 			output.replaceChildren();
 			const response = await sendAPI('POST', base + '/isbn', apiKey, {}, data);
 			const {result} = await response.json();
-			renderCandidates(result, output, false);
+			// Use the entered ISBN even if no provider confirms the contents.
+            el('isbn').value = result.isbn || data.isbn;
+            invalidate();
+            renderCandidates(result, output, false);
 		});
 	};
     function renderCandidates(result, output, discovery) {
         output.replaceChildren();
-			if (!result.candidates.length) output.append(node('p', discovery ? 'No new catalog-backed suggestions yet.' : 'No exact edition found. Try editing the map manually.'));
+			if (!result.candidates.length) output.append(node('p', discovery ?
+            (result.started && !result.more && !result.scanned ? 'No ISBNs could be checked. Review catalog diagnostics or add a TPB by ISBN.' : 'No new catalog-backed suggestions yet.') :
+            'No exact edition found. You can still enter the title and select issues below.'));
 			for (const candidate of result.candidates) {
 				const box = node('article', '');
                 box.className = 'tpb-catalog-candidate';
@@ -630,7 +648,16 @@ function setupTPBs(parent, apiKey) {
 					node('p', candidate.statement || 'No explicit collected issues found. Use the manual editor.'),
 					node('small', candidate.source));
 				if (!candidate.usable) {
-					box.append(node('p', 'Exact contents or paperback format are not confirmed. No automatic addition.'));
+                    box.append(node('p', 'Exact contents or paperback format are not confirmed. Select issues manually.'));
+                    if (!discovery) box.append(button('Use title and ISBN', () => {
+                        el('title').value = candidate.title;
+                        el('isbn').value = candidate.isbn;
+                        el('volume').value = candidate.volume || '';
+                        addMetadata = null;
+                        selected = [];
+                        renderOrder();
+                        el('title').scrollIntoView({block: 'center'});
+                    }));
 					output.append(box);
 					continue;
 				}
@@ -652,13 +679,30 @@ function setupTPBs(parent, apiKey) {
                     }
                     return select;
 				});
-				const add = button('Add to draft', () => run(() => {
+				const add = button(discovery ? 'Add to draft' : 'Use this TPB', () => run(() => {
 					const refs = selectors.map((select, i) => candidate.refs[i].matches.find(m => m.comicvine_id === Number(select.value)));
 					if (refs.some(r => !r) || !refs.some(r => r.parent))
 						throw Error('Resolve every issue and confirm at least one issue from this series.');
 					if (new Set(refs.map(r => r.comicvine_id)).size !== refs.length) throw Error('Duplicate issue. Review the list.');
-					const list = parseMap();
-					const existing = list.findIndex(book => book.isbn === candidate.isbn);
+					if (!discovery) {
+                        if (shelfBooks.some(b => b.isbn === candidate.isbn ||
+                            (candidate.volume && b.volume === candidate.volume)))
+                            throw Error('This TPB is already on the shelf. Edit the existing card or choose a different ISBN.');
+                        selected = refs;
+                        el('title').value = candidate.title;
+                        el('volume').value = candidate.volume || '';
+                        el('isbn').value = candidate.isbn;
+                        addMetadata = {isbn: candidate.isbn, confidence: 'manual', edition: candidate.edition,
+                            evidence: candidate.source + '\nCatalog lists: ' + candidate.statement};
+                        if (candidate.publisher) addMetadata.publisher = candidate.publisher;
+                        if (/^\d{4}-\d{2}-\d{2}$/.test(candidate.published)) addMetadata.published = candidate.published;
+                        renderOrder();
+                        output.replaceChildren(node('p', 'Issues filled in. Review the reading order, then Preview and Save TPB.'));
+                        el('title').scrollIntoView({block: 'center'});
+                        return;
+                    }
+                    const list = parseMap();
+                    const existing = list.findIndex(book => book.isbn === candidate.isbn);
 					if (candidate.volume && list.some((b, i) => i !== existing && b.volume === candidate.volume))
 						throw Error('This volume number is already used. Review the existing draft entry first.');
 					const book = {title: candidate.title, volume: candidate.volume, isbn: candidate.isbn,
@@ -690,14 +734,29 @@ function setupTPBs(parent, apiKey) {
 				add.disabled = candidate.refs.some(r => !r.matches.length) ||
                     (discovery && parseMap().some(b => b.isbn === candidate.isbn));
 				box.append(add);
+                if (!discovery && (candidate.refs.some(r => r.matches.length !== 1) || shelfBooks.some(b => candidate.volume && b.volume === candidate.volume))) {
+                    box.append(button('Edit manually', () => {
+                        el('title').value = candidate.title;
+                        el('isbn').value = candidate.isbn;
+                        el('volume').value = candidate.volume || '';
+                        selected = selectors.flatMap((select, i) => candidate.refs[i].matches.filter(m =>
+                            m.comicvine_id === Number(select.value)));
+                        addMetadata = null;
+                        renderOrder();
+                        message.textContent = 'Only confirmed issues were filled. Add or resolve the remaining issues manually before saving.';
+                        el('title').scrollIntoView({block: 'center'});
+                    }));
+                }
                 if (discovery) box.append(button('Reject suggestion', () => run(async () => {
                     renderDiscovery(await scanRequest({action: 'reject', id: candidate.id}));
                 })));
                 output.append(box);
 			}
-			if (result.notices.length) {
+			if (result.notices.length || Object.keys(result.provider_results || {}).length) {
 				const details = node('details', '');
-				details.append(node('summary', 'Catalog diagnostics'), ...result.notices.map(n => node('p', n)));
+				details.append(node('summary', 'Catalog diagnostics'), ...[...new Set(result.notices)].map(n => node('p', n)));
+                if (result.provider_results) for (const [source, status] of Object.entries(result.provider_results))
+                    details.append(node('p', source + ' · ' + status));
 				output.append(details);
 			}
     }
@@ -710,7 +769,7 @@ function setupTPBs(parent, apiKey) {
     function renderDiscovery(result) {
         el('scan-status').textContent = (result.started ? result.scanned + ' ISBNs checked · ' +
             result.queued + ' queued · ' + result.candidates.length + ' suggestions' +
-            (result.more ? ' · More to check' : ' · Scan finished') : 'Ready to scan') +
+            (result.more ? ' · More to check' : result.scanned ? ' · Scan finished' : ' · Scan incomplete: no ISBNs checked') : 'Ready to scan') +
             (result.notices.length ? ' · Some sources unavailable or limited' : '');
         el('restore-scan').hidden = !result.rejected;
         renderCandidates(result, el('scan-results'), true);
@@ -724,7 +783,7 @@ function setupTPBs(parent, apiKey) {
         for (const id of ['scan', 'restart-scan', 'refresh-scan']) el(id).disabled = true;
         try {
             // Resumable batches keep each HTTP request bounded. Stop between batches.
-            for (let i = 0; i < 8 && !stopScan; i++) {
+            for (let i = 0; i < 30 && !stopScan; i++) {
                 el('scan-status').textContent = 'Checking catalog batch…';
                 const result = await scanRequest({action: restart && i === 0 ? 'restart' : 'scan'});
                 renderDiscovery(result);
@@ -769,6 +828,7 @@ function setupTPBs(parent, apiKey) {
 		if (result.removed.length) review.append(node('p', 'Remove from shelf · ' + result.removed.join(', ')));
 		for (const book of result.books) {
 			review.append(node('strong', book.change + ' · ' + (book.confidence || 'manual')), card(book, true));
+            if (book.notice) review.append(node('p', book.notice));
 		}
 		confirmation = result.token;
 		el('map-submit').textContent = 'Confirm ' + result.books.length + ' books';
@@ -801,7 +861,26 @@ function setupTPBs(parent, apiKey) {
 				const response = await sendAPI('POST', base + '/preview', apiKey, {}, data);
 				const {result} = await response.json();
 				el('review').replaceChildren(card(result, true));
-				reviewed = data;
+                if (!editing) {
+                    const list = (await fetchAPI(mapURL, apiKey)).result.books;
+                    if (data.isbn && list.some(b => b.isbn && b.isbn === result.isbn))
+                        throw Error('This ISBN is already on the shelf.');
+                    if (data.volume && list.some(b => b.volume === data.volume))
+                        throw Error('This volume number is already on the shelf.');
+                    const book = {...data, isbn: result.isbn};
+                    if (addMetadata?.isbn === result.isbn) Object.assign(book, addMetadata);
+                    const parentNumbers = new Map(parent.issues.map(i => [i.comicvine_id, Number(i.issue_number)]));
+                    const first = b => Math.min(Infinity, ...b.issues.map(i => parentNumbers.get(i.comicvine_id))
+                        .filter(n => Number.isFinite(n)));
+                    const start = first(book);
+                    const pos = list.findIndex(b => start < first(b) ||
+                        (!Number.isFinite(start) && book.volume && b.volume && b.volume > book.volume));
+                    list.splice(pos < 0 ? list.length : pos, 0, book);
+                    const map = {books: list};
+                    const preview = await sendAPI('POST', mapURL, apiKey, {}, map);
+                    addPreview = {map, token: (await preview.json()).result.token};
+                }
+                reviewed = data;
 				el('submit').textContent = 'Save TPB';
 				return;
 			}
@@ -809,7 +888,7 @@ function setupTPBs(parent, apiKey) {
 				await sendAPI('PUT', base + '/' + editing.id, apiKey, {},
 					{...reviewed, revision: editing.revision});
 			} else {
-				await sendAPI('POST', base, apiKey, {}, reviewed);
+				await sendAPI('PUT', mapURL, apiKey, {}, addPreview);
 			}
 			await close();
 		});
