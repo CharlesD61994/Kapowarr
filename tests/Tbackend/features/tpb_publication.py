@@ -139,3 +139,52 @@ class PublicationTests(LibraryFixture):
         self.db.execute("DELETE FROM issues WHERE id=10")
         self.path().write_bytes(b'not a verified archive')
         self.assertEqual(publication.hidden_collected_volumes(self.db), set())
+
+    def test_finalize_reimport_with_changed_comicinfo(self):
+        self.wait('assemble')
+        with ZipFile(self.paths[1], 'w') as z:
+            z.writestr('different-name.png', png('green'))
+            z.writestr('ComicInfo.xml', '<ComicInfo><Title>Updated</Title></ComicInfo>')
+        self.db.execute('INSERT INTO files(filepath,size) VALUES (?,?)',
+                        (str(self.paths[1]), self.paths[1].stat().st_size))
+        fid = self.db.lastrowid
+        self.db.execute('INSERT INTO issues_files VALUES (?,2,0)', (fid,))
+        self.db.connection.commit()
+        self.assertNotIn(2, publication.hidden_collected_volumes(self.db))
+        self.assertEqual(self.request(suffix='/1')['build']['retained'], 1)
+        book = self.wait('publish')
+        self.assertEqual(book['build']['retained'], 0)
+        self.assertFalse(self.paths[1].exists())
+        self.assertIn(2, publication.hidden_collected_volumes(self.db))
+        self.wait('disassemble')
+        self.assertEqual(ZipFile(self.paths[1]).read('000001.png'), png('green'))
+
+    def test_finalize_keeps_a_different_valid_edition_and_reports_reason(self):
+        self.wait('assemble')
+        with ZipFile(self.paths[1], 'w') as z:
+            z.writestr('page.png', png('red'))
+        self.db.execute('INSERT INTO files(filepath,size) VALUES (?,?)',
+                        (str(self.paths[1]), self.paths[1].stat().st_size))
+        self.db.execute('INSERT INTO issues_files VALUES (?,2,0)', (self.db.lastrowid,))
+        self.db.connection.commit()
+        book = self.wait('publish')
+        self.assertTrue(self.paths[1].exists())
+        self.assertEqual(book['build']['retained'], 1)
+        self.assertIn('different pages', book['job']['error'])
+
+    def test_duplicate_collection_alias_hidden_only_if_verified_same_file(self):
+        self.wait('assemble')
+        public = self.path()
+        self.assertTrue(publication.indexed_collection(public))
+        self.assertFalse(publication.indexed_collection(self.paths[2]))
+        self.db.execute("""INSERT INTO volumes
+            (id,title,year,comicvine_id,root_folder,folder,special_version)
+            VALUES(4,'Superman',2023,104,1,?,'volume-as-issue')""", (str(public.parent),))
+        self.db.execute("""INSERT INTO issues(id,comicvine_id,volume_id,issue_number,calculated_issue_number)
+            VALUES(4,504,4,'1',1)""")
+        fid = self.db.execute('SELECT id FROM files WHERE filepath=?',(str(public),)).fetchone()[0]
+        self.db.execute('INSERT INTO issues_files VALUES (?,4,0)', (fid,))
+        self.assertIn(4, publication.hidden_collected_volumes(self.db))
+        self.db.execute('INSERT INTO issues_files VALUES (3,4,0)')
+        self.assertNotIn(4, publication.hidden_collected_volumes(self.db))
+        self.assertTrue(public.exists())

@@ -196,8 +196,12 @@ def extra_requirements(db, metadata):
                            for cv, title, run_year, num, special in rows
                            if issue_kind(title, num, special) not in ('tpb','hard-cover','omnibus')]
         exact = [o for o in options if o['exact_year']]
-        requirements.append(dict(label=label, series_name=name, year=year, number=number,
-                                 matches=options, selected_cv=exact[0]['comicvine_id'] if len(exact) == 1 else None))
+        # The current series can have an older homonym with the same number.
+        # New ISBN drafts store the target run year; keep a missing issue pending.
+        # Catalog evidence without a run year is not enough to resolve an annual.
+        confirmed_year = year is not None or 'Catalog lists:' not in (metadata.get('evidence') or '')
+        requirements.append(dict(label=label, series_name=name, year=year, number=number, pending=not exact,
+                                 matches=options, selected_cv=exact[0]['comicvine_id'] if len(exact) == 1 and confirmed_year else None))
     items = resolve(db, (o['comicvine_id'] for r in requirements for o in r['matches']))
     for requirement in requirements:
         requirement['matches'] = [dict(items[o['comicvine_id']], exact_year=o['exact_year'])

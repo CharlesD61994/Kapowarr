@@ -411,7 +411,10 @@ def _execute(db, job):
         if action == 'publish' and build and db.execute(
                 "SELECT recovered FROM tpb_builds WHERE book_id=? AND revision=?", (key, rev)).fetchone()[0] != '{}':
             raise ValueError('Reassemble the disassembled TPB first')
-        publication.publish(db, book, source, root)
+        retained = publication.publish(db, book, source, root)
+        if isinstance(retained, list) and retained:
+            db.execute('UPDATE tpb_jobs SET error=? WHERE book_id=?',
+                       ('TPB verified; originals retained: ' + '; '.join(retained)[:350], key))
     if action == 'assemble' and build:
         db.execute("UPDATE tpb_builds SET recovered='{}' WHERE book_id=? AND revision=?", (key, rev))
     if action == 'disassemble':

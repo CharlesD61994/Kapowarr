@@ -26,7 +26,7 @@ from backend.implementations.matching import match_special_version
 from backend.implementations.naming import mass_rename
 from backend.implementations.root_folders import RootFolders
 from backend.implementations.volumes import Library
-from backend.internals.db import commit
+from backend.internals.db import commit, get_db
 from backend.internals.db_models import FilesDB
 
 
@@ -186,12 +186,15 @@ def propose_library_import(
         for f in FilesDB.fetch()
     }
 
+    from backend.features.tpb.publication import indexed_collection, managed_paths
+    imported_files.update(managed_paths(get_db()))
+
     # Filter away imported files and apply limit
     folders = set()
     image_folders = set()
     unimported_files: Dict[str, FilenameData] = {}
     for f in all_files:
-        if f in imported_files:
+        if f in imported_files or indexed_collection(f):
             continue
 
         d = abspath(dirname(f))
@@ -270,8 +273,12 @@ def import_library(
     """
     LOGGER.info('Starting library import')
 
+    from backend.features.tpb.publication import indexed_collection, managed_paths
+    managed = managed_paths(get_db())
     cvid_to_filepath: Dict[int, List[str]] = {}
     for m in matches:
+        if m['filepath'] in managed or indexed_collection(m['filepath']):
+            continue
         cvid_to_filepath.setdefault(m['id'], []).append(m['filepath'])
     LOGGER.debug(f'id_to_filepath: {cvid_to_filepath}')
 

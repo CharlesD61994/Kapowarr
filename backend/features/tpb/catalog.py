@@ -362,6 +362,13 @@ def propose_products(db, volume_id, products, notices=(), isbn=None):
             refs = parse_contents(series if volume is not None else '', statement) if statement else []
             for ref in refs:
                 options = []
+                # A bare reference to the current series is always scoped to
+                # this run, including numbers not yet in the native catalog.
+                if norm(ref['series_name']) == norm(series):
+                    ref['current_run_year'] = year
+                    if ref['year'] is None or ref['year'] == year:
+                        ref['year'] = year
+                        ref['parent_run'] = True
                 # Exact names and issue tokens; no active/monitored or owned filtering.
                 rows = db.execute('''SELECT i.comicvine_id, v.comicvine_id AS series_cv,
                     v.title, v.year, i.issue_number, i.date, v.special_version
@@ -370,6 +377,8 @@ def propose_products(db, volume_id, products, notices=(), isbn=None):
                     LIMIT 101''', (ref['series_name'], ref['number'])).fetchall()
                 for row in rows:
                     cv, series_cv, name, run, number, day, special = row
+                    if ref.get('parent_run') and series_cv != parent:
+                        continue
                     if ref['year'] is not None and ref['year'] != run:
                         continue
                     if product['published'] and day and day > product['published']:
@@ -382,6 +391,7 @@ def propose_products(db, volume_id, products, notices=(), isbn=None):
                                         year=run, number=number, parent=series_cv == parent))
                 # If a title has too many matches, do not truncate to an apparently unique match.
                 ref['matches'] = options if len(rows) <= 100 else []
+                ref['pending'] = not ref['matches']
             candidates.append(dict(product, title=title, volume=volume, statement=statement,
                                    refs=refs, usable=product['edition'] == 'paperback' and bool(refs)))
     parent_numbers = {str(cv): int(n) for cv, n in db.execute(

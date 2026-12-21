@@ -5,7 +5,7 @@ import json
 
 from flask import request, send_file
 
-from backend.features.tpb import catalog, covers, migration
+from backend.features.tpb import catalog, covers, migration, komga
 from backend.base.definitions import KapowarrException
 
 from backend.features.tpb.books import Conflict
@@ -19,6 +19,7 @@ from backend.internals.db import get_db
 def register_tpb(api, auth, return_api):
     base = '/volumes/<int:volume_id>/tpbs'
 
+    @api.route(base + '/reading-order', methods=['GET','PUT'], defaults={'action': 'reading-order'})
     @api.route(base + '/import-pullbox', methods=['POST'], defaults={'action': 'import-pullbox'})
     @api.route(base + '/isbn', methods=['POST'], defaults={'action': 'isbn'})
     @api.route(base + '/<int:book_id>/resolve-extra', methods=['POST'], defaults={'action': 'resolve-extra'})
@@ -37,6 +38,9 @@ def register_tpb(api, auth, return_api):
     def api_tpbs(volume_id, book_id=None, preview=False, mapping=False, action=None, cv=None):
         db = get_db()
         try:
+            if action == 'reading-order':
+                return return_api(komga.reading_order(db, volume_id) if request.method in ('GET','HEAD')
+                                  else komga.set_placement(db, volume_id, request.get_json(silent=True)))
             if action == 'resolve-extra':
                 return return_api(resolve_extra(db, volume_id, book_id, request.get_json(silent=True)))
             if action == 'import-pullbox':

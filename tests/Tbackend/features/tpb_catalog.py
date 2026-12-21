@@ -63,6 +63,16 @@ class CatalogTests(unittest.TestCase):
             result = catalog.propose(self.db, 1, ISBN)
         self.assertEqual({m['comicvine_id'] for m in result['candidates'][0]['refs'][1]['matches']}, {502, 503})
 
+    def test_future_parent_issue_never_uses_an_older_run(self):
+        self.db.execute("INSERT INTO issues VALUES(505,4,'2','1939-03-01')")
+        product = catalog.parse_product(HTML.replace(b'Superman (2023) #1 and Action Comics (2016) #1', b'Superman #1-2'), ISBN, URL)
+        result = catalog.propose_products(self.db, 1, [product], isbn=ISBN)
+        first, future = result['candidates'][0]['refs']
+        self.assertEqual([m['comicvine_id'] for m in first['matches']], [501])
+        self.assertEqual(future['year'], 2023)
+        self.assertEqual(future['matches'], [])
+        self.assertTrue(future['pending'])
+
     def test_explicit_contents_not_estimated_or_implicit_event(self):
         self.assertEqual(catalog.parse_contents('', '#1-5'), [])
         self.assertEqual(catalog.parse_contents('Superman', 'Superman #1 and material from Action Comics #2'), [])

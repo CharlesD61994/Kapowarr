@@ -65,7 +65,7 @@ def manual_book(db: Cursor, volume_id: int, data: dict, *, preview: bool,
                 book_id: Optional[int] = None) -> dict:
     fields = {'title', 'volume', 'isbn', 'issues'}
     if book_id is not None:
-        fields.update(('revision', 'extra_choices'))
+        fields.update(('revision', 'extra_choices', 'pending_issues'))
     if not isinstance(data, dict) or data.keys() - fields:
         raise ValueError('Invalid book fields')
     refs = data.get('issues')
@@ -85,22 +85,39 @@ def manual_book(db: Cursor, volume_id: int, data: dict, *, preview: bool,
         db.execute('SAVEPOINT tpb_manual')
         try:
             db.execute('UPDATE tpb_books SET revision=revision WHERE 0')
-            if book_id is not None and 'extra_choices' in data:
-                info = db.execute('SELECT metadata FROM tpb_details WHERE book_id=?', (book_id,)).fetchone()
-                metadata = json.loads(info[0]) if info else {}
-                required = extra_requirements(db, metadata)
-                choices = data['extra_choices']
-                if (not required or not isinstance(choices, list) or len(choices) != len(required)
-                        or any(type(cv) is not int for cv in choices) or len(set(choices)) != len(choices)
-                        or any(cv not in book.issues or cv not in {o['comicvine_id'] for o in r['matches']}
-                               for cv, r in zip(choices, required))):
-                    raise Conflict('Confirm every extra issue and its series before saving')
-                metadata.pop('missing_extras', None)
-                # Explicit operator review, not a publisher-certified page order.
+            pending = data.get('pending_issues', [])
+            if (not isinstance(pending, list) or len(pending) > 100 or
+                    any(not isinstance(label, str) or len(label) > 255 or
+                        not re.fullmatch(r'[^;\n]+\s+#\s*\d{1,6}', label) for label in pending)):
+                raise ValueError('Use Series (year) #number for pending issues')
+            metadata = None
+            if book_id is not None and ('extra_choices' in data or pending):
+                info = db.execute('SELECT position,metadata FROM tpb_details WHERE book_id=?', (book_id,)).fetchone()
+                metadata = json.loads(info[1]) if info else {}
+                if 'extra_choices' in data:
+                    required = extra_requirements(db, metadata)
+                    choices = data['extra_choices']
+                    chosen = [cv for cv in choices if cv is not None] if isinstance(choices, list) else []
+                    if (not required or not isinstance(choices, list) or len(choices) != len(required)
+                            or any(type(cv) is not int for cv in chosen) or len(set(chosen)) != len(chosen)
+                            or any(cv is not None and (cv not in book.issues or cv not in
+                                    {o['comicvine_id'] for o in r['matches']}) for cv, r in zip(choices, required))):
+                        raise Conflict('Confirm the exact issue and series before saving')
+                    metadata['missing_extras'] = '; '.join(r['label'] for cv,r in zip(choices,required) if cv is None)
+                labels = [x.strip() for x in metadata.get('missing_extras', '').split(';') if x.strip()]
+                labels = list(dict.fromkeys(labels + pending))
+                if len('; '.join(labels)) > 4000:
+                    raise ValueError('Too many pending issues')
+                if labels:
+                    metadata['missing_extras'] = '; '.join(labels)
+                else:
+                    metadata.pop('missing_extras', None)
                 metadata['confidence'] = 'manual'
-                db.execute('UPDATE tpb_details SET metadata=? WHERE book_id=?',
-                           (json.dumps(metadata), book_id))
             result['id'] = save_book(db, book, book_id, revision)
+            if metadata is not None:
+                position = info[0] if info else 500
+                db.execute('INSERT OR REPLACE INTO tpb_details(book_id,position,metadata) VALUES (?,?,?)',
+                           (book_id, position, json.dumps(metadata)))
             result['revision'] = (revision or 0) + 1
         except BaseException:
             db.execute('ROLLBACK TO tpb_manual')
@@ -164,17 +181,23 @@ def resolve_extra(db, volume_id, book_id, data):
             return finish(item, item['year'])
     # Match the actual native metadata, never a similarly named unrelated run.
     # A local alternative is useful even if the remote provider is unavailable.
-    if local and selected is None:
+    parent = db.execute('SELECT comicvine_id,title,year FROM volumes WHERE id=?', (volume_id,)).fetchone()
+    parent_run = (series_key(parent[1]) == series_key(req['series_name']) and
+                  (req['year'] is None or req['year'] == parent[2]))
+    if local and selected is None and not parent_run:
         return {'choices': [choice(cv, item['series_name'], item['year']) for cv, item in local]}
     cv_api = ComicVine()
-    candidates = [v for v in run(cv_api.search_volumes(req['series_name']))
-                  if series_key(v['title']) == series_key(req['series_name']) and not v.get('translated')]
+    if parent_run and selected is None:
+        candidates = [dict(comicvine_id=parent[0], title=parent[1], year=parent[2])]
+    else:
+        candidates = [v for v in run(cv_api.search_volumes(req['series_name']))
+                      if series_key(v['title']) == series_key(req['series_name']) and not v.get('translated')]
     candidates = list({v['comicvine_id']: v for v in candidates}.values())
     if selected is None:
         exact = [v for v in candidates if req['year'] is None or v['year'] == req['year']]
-        if len(exact) != 1:
+        if len(exact) != 1 or (req['year'] is None and not parent_run and 'Catalog lists:' in (book.get('evidence') or '')):
             if not candidates:
-                raise LookupError('No exact series found in ComicVine. Check the series title.')
+                return {'pending': True, 'message': 'Not listed in ComicVine yet. Kept as a required issue.'}
             return {'choices': [choice(v['comicvine_id'], v['title'], v['year']) for v in exact or candidates]}
         candidate = exact[0]
     else:
@@ -187,6 +210,8 @@ def resolve_extra(db, volume_id, book_id, data):
         raise ValueError('Catalog returned a different series')
     matching = [i for i in metadata['issues'] or [] if str(i['issue_number']) == req['number']]
     if len(matching) != 1:
+        if parent_run or selected is not None:
+            return {'pending': True, 'message': 'Issue not listed for this run yet. Kept as a required issue.'}
         others = [v for v in candidates if v['comicvine_id'] != cv]
         if selected is None and others:
             return {'choices': [choice(v['comicvine_id'], v['title'], v['year']) for v in others]}

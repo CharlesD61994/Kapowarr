@@ -111,7 +111,7 @@ def scan_files(
         ext=FileConstants.SCANNABLE_EXTENSIONS
     )
     # Registered TPBs have an exact index, not a filename-derived issue range.
-    from backend.features.tpb.publication import managed_paths, native_bindings
+    from backend.features.tpb.publication import indexed_collection, managed_paths, native_bindings
     managed = managed_paths(cursor)
     for path, issue_ids in native_bindings(cursor, volume_id).items():
         if path not in current_issue_files:
@@ -138,6 +138,13 @@ def scan_files(
             )
             continue
 
+        # Reversible collections must be adopted using their verified index;
+        # an ordinary scan must not infer their ownership from the filename.
+        if indexed_collection(file):
+            # Preserve existing associations until explicit verified adoption.
+            if file in current_issue_files:
+                manually_matched_files_found.add(current_issue_files[file])
+            continue
         file_data = extract_filename_data(file)
 
         # Check if file matches volume

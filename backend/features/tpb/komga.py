@@ -70,18 +70,88 @@ def _relative(path, root):
         return None
 
 
+def reading_order(db, volume_id):
+    """Relative placements survive scans and never change native issue numbers."""
+    parent = db.execute('SELECT comicvine_id FROM volumes WHERE id=?', (volume_id,)).fetchone()
+    if not parent:
+        raise LookupError('Series not found')
+    series = parent[0]
+    books = {}
+    for key, title, volume, sort in db.execute("""SELECT b.id,b.title,b.volume,
+        MIN(i.calculated_issue_number) FROM tpb_books b
+        JOIN tpb_members m ON m.book_id=b.id
+        JOIN issues i ON i.comicvine_id=m.issue_cv AND i.volume_id=?
+        WHERE b.series_cv=? GROUP BY b.id""", (volume_id,series)):
+        if sort is not None:
+            books[key] = dict(kind='tpb', id=key, title=title,
+                              number=f'TPB {volume}' if volume else 'TPB', sort=sort)
+    issues = {}
+    for cv, title, number, sort, native_id in db.execute("""SELECT i.comicvine_id,i.title,i.issue_number,i.calculated_issue_number,i.id
+        FROM issues i WHERE i.volume_id=? AND NOT EXISTS (
+            SELECT 1 FROM tpb_members m JOIN tpb_books b ON b.id=m.book_id
+            WHERE b.series_cv=? AND m.issue_cv=i.comicvine_id)""", (volume_id,series)):
+        if sort is not None:
+            issues[cv] = dict(kind='issue', id=cv, issue_id=native_id, title=title or '', number=number, sort=sort)
+    placements = {cv:(book,side) for cv,book,side in db.execute(
+        'SELECT issue_cv,book_id,side FROM tpb_issue_placement WHERE series_cv=?',(series,))
+        if cv in issues and book in books}
+    # Allocate fractional positions within the gaps between unmoved books and
+    # issues. Multiple placements sharing a gap retain their native order.
+    anchors = sorted({i['sort'] for i in books.values()} |
+                     {i['sort'] for cv,i in issues.items() if cv not in placements})
+    gaps = {}
+    for cv,(book,side) in placements.items():
+        at = books[book]['sort']
+        pos = anchors.index(at)
+        if side == 'before':
+            low, high = (anchors[pos-1] if pos else at-1), at
+        else:
+            low, high = at, (anchors[pos+1] if pos+1 < len(anchors) else at+1)
+        gaps.setdefault((low,high), []).append((cv,side,book))
+    for (low,high), group in gaps.items():
+        group.sort(key=lambda x: (0 if x[1]=='after' else 1, issues[x[0]]['sort'], x[0]))
+        for n,(cv,side,book) in enumerate(group,1):
+            issues[cv].update(sort=low+(high-low)*n/(len(group)+1), book_id=book, side=side)
+    return sorted([*books.values(),*issues.values()], key=lambda x:(x['sort'],x['kind'],x['id']))
+
+
+def set_placement(db, volume_id, data):
+    if not isinstance(data,dict) or set(data) != {'issue_cv','book_id','side'} or type(data['issue_cv']) is not int:
+        raise ValueError('Select an uncollected issue and a TPB')
+    current = reading_order(db, volume_id)
+    if not any(i['kind']=='issue' and i['id']==data['issue_cv'] for i in current):
+        raise ValueError('Select an uncollected issue in this series')
+    series = db.execute('SELECT comicvine_id FROM volumes WHERE id=?',(volume_id,)).fetchone()[0]
+    book, side = data['book_id'], data['side']
+    if book is None and side is None:
+        db.execute('DELETE FROM tpb_issue_placement WHERE series_cv=? AND issue_cv=?',(series,data['issue_cv']))
+    else:
+        if type(book) is not int or side not in ('before','after') or not any(
+                i['kind']=='tpb' and i['id']==book for i in current):
+            raise ValueError('Select a TPB in this series')
+        db.execute("""INSERT INTO tpb_issue_placement VALUES (?,?,?,?)
+            ON CONFLICT(series_cv,issue_cv) DO UPDATE SET book_id=excluded.book_id,side=excluded.side""",
+                   (series,data['issue_cv'],book,side))
+    db.execute("""INSERT INTO tpb_komga_pending(volume_id,generation,last_scan,last_error)
+        VALUES (?,1,0,'') ON CONFLICT(volume_id) DO UPDATE
+        SET generation=generation+1,last_scan=0,last_error=''""",(volume_id,))
+    db.connection.commit()
+    return reading_order(db,volume_id)
+
+
 def expected_numbers(db, volume_ids, root):
     """Only exact, present native files; never use list indexes or guess filenames."""
     result = {}
     for vid in volume_ids:
-        for filepath, number, sort in db.execute("""SELECT f.filepath,i.issue_number,i.calculated_issue_number
+        placement = {i['id']:i['sort'] for i in reading_order(db, vid) if i['kind']=='issue' and 'book_id' in i}
+        for filepath, number, sort, cv in db.execute("""SELECT f.filepath,i.issue_number,i.calculated_issue_number,i.comicvine_id
             FROM issues i JOIN issues_files m ON m.issue_id=i.id JOIN files f ON f.id=m.file_id
             WHERE i.volume_id=? AND NOT EXISTS (SELECT 1 FROM tpb_publications p WHERE p.path=f.filepath)
             AND NOT EXISTS (SELECT 1 FROM issues_files other WHERE other.file_id=f.id AND other.issue_id<>i.id)
             AND NOT EXISTS (SELECT 1 FROM volume_files vf WHERE vf.file_id=f.id)""", (vid,)):
             relative = _relative(filepath, root)
             if relative and Path(filepath).is_file() and not Path(filepath).is_symlink() and sort is not None:
-                result[relative] = {'number': str(number), 'numberSort': sort,
+                result[relative] = {'number': str(number), 'numberSort': placement.get(cv,sort),
                                     'numberLock': True, 'numberSortLock': True}
         for filepath, volume, first, stamp, sha in db.execute("""SELECT p.path,b.volume,
             (SELECT MIN(i.calculated_issue_number) FROM tpb_members m JOIN issues i ON i.comicvine_id=m.issue_cv

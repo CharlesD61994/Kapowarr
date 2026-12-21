@@ -15,6 +15,9 @@ function setupTPBs(parent, apiKey, initialShelf) {
 	const message = el('status');
 	let current, selected, reviewed, editing, addMetadata, addPreview, extraChoices;
 	let pending = false;
+    let pendingIssuesInput;
+    let readingItems = null, readingSignature = '';
+    const placedCards = new Map();
 	const expanded = new Set();
 	const previouslyAssembled = new Set();
 	let refreshOnRelease = false;
@@ -97,10 +100,14 @@ function setupTPBs(parent, apiKey, initialShelf) {
         const response = await sendAPI('POST', base + '/' + book.id + '/resolve-extra', apiKey, {},
             seriesCv ? {label: extraLabel, series_cv: seriesCv} : {label: extraLabel});
         const {result} = await response.json();
+        if (result.pending) {
+            message.textContent = result.message || 'Not released / not yet listed. Kept as a required issue.';
+            return;
+        }
         if (result.choices) {
             const choices = result.choices;
             const names = choices.map((c, i) => (i + 1) + '. ' + c.series_name + ' (' + (c.year || 'unknown year') + ')');
-            const answer = window.prompt('Confirm the exact series run for ' + extraLabel + ':\n' + names.join('\n'), choices.length === 1 ? '1' : '');
+            const answer = window.prompt('Confirm the exact series run for ' + extraLabel + ':\n' + names.join('\n'), '');
             if (answer === null) return;
             const index = Number(answer) - 1;
             if (!Number.isInteger(index) || !choices[index]) throw Error('Select a series from the list.');
@@ -361,7 +368,9 @@ function setupTPBs(parent, apiKey, initialShelf) {
 		status.className = assembled ? 'tpb-complete' : 'tpb-state';
 		info.append(status);
         if (assembled && build.retained) info.append(node('small',
-            build.retained + ' original file(s) retained · review shared or different sources'));
+            build.retained + ' original file(s) retained · finalize to verify duplicates'));
+        else if (assembled && job?.action === 'publish' && job.status === 'done')
+            info.append(node('small', 'Finalized · no duplicate individual files remain'));
         if (book.missing_extras) {
             const extras = node('p', 'Review the extra issues below before assembling.');
             extras.className = 'tpb-error';
@@ -397,7 +406,7 @@ function setupTPBs(parent, apiKey, initialShelf) {
 			for (const item of members) {
 				const line = node('li', '');
 				const description = node('div', '');
-				const source = item.extraLabel ? (item.matches?.length ? 'Select the exact series run' : 'Series or issue not in library') : item.file_ids.length ? 'Owned' : item.verified_tpb_ids.length ? 'Owned in verified TPB' :
+				const source = item.extraLabel ? (item.matches?.length ? 'Select the exact series run / may be upcoming' : 'Not released or not yet listed in library') : item.file_ids.length ? 'Owned' : item.verified_tpb_ids.length ? 'Owned in verified TPB' :
 					item.shared_file_ids.length ? 'Owned · shared file' : !item.issue_id ? 'Outside library' :
 					item.acquisition === 'queued' ? 'In queue' : isSearching(item) ? 'Searching…' :
 					!item.monitored || !item.series_monitored ? 'Missing · Unmonitored' : 'Missing';
@@ -528,6 +537,7 @@ function setupTPBs(parent, apiKey, initialShelf) {
 	async function start(path) {
 		const response = await sendAPI('POST', base + path, apiKey);
         const {result} = await response.json();
+        if (path.endsWith('/publish')) message.textContent = 'Verifying TPB and retiring duplicate originals…';
         await shelf();
         if (path === '/assemble') message.textContent = result.queued.length + ' TPBs queued' +
             (result.skipped?.length ? ' · ' + result.skipped.map(b => b.title + ': ' + b.reason).join(' · ') : '');
@@ -557,7 +567,7 @@ function setupTPBs(parent, apiKey, initialShelf) {
         for (const [id, saved] of mounted) {
             if (!ids.has(id)) { saved.entry.remove(); mounted.delete(id); }
         }
-        let position = container.firstElementChild;
+        let position = [...container.children].find(e => !e.classList.contains('tpb-placed-issue')) || null;
         for (const book of books) {
             const key = JSON.stringify({
                 ...book,
@@ -614,7 +624,68 @@ function setupTPBs(parent, apiKey, initialShelf) {
             }
             if (saved.entry !== position) container.insertBefore(saved.entry, position);
             position = saved.entry.nextElementSibling;
+            while (position?.classList.contains('tpb-placed-issue')) position = position.nextElementSibling;
         }
+    }
+
+    function renderPlaced(rows, grouped) {
+        const container = el('books');
+        const placements = (readingItems || []).filter(i => i.kind === 'issue' && i.book_id &&
+            mounted.has(i.book_id) && !grouped.has(i.issue_id) && rows.some(row => Number(row.dataset.id) === i.issue_id));
+        const ids = new Set(placements.map(i => i.issue_id));
+        for (const [id, saved] of placedCards) {
+            if (!ids.has(id)) { saved.observer.disconnect(); saved.table.remove(); placedCards.delete(id); }
+        }
+        const after = new Map();
+        for (const item of placements) {
+            const original = rows.find(row => Number(row.dataset.id) === item.issue_id);
+            let saved = placedCards.get(item.issue_id);
+            if (!saved || saved.original !== original) {
+                saved?.observer.disconnect();
+                saved?.table.remove();
+                const table = node('table', '');
+                table.className = 'tpb-placed-issue issues-table';
+                const body = node('tbody', '');
+                table.append(body);
+                // Native rows remain in the native table for bulk monitoring,
+                // socket updates and existing action handlers. Mirror the
+                // controls and forward actions rather than duplicating logic.
+                function mirror() {
+                    const copy = original.cloneNode(true);
+                    copy.hidden = false;
+                    copy.removeAttribute('data-id');
+                    for (const control of copy.querySelectorAll('[data-id]')) control.removeAttribute('data-id');
+                    const nativeButtons = original.querySelectorAll('button');
+                    [...copy.querySelectorAll('button')].forEach((control,i) => {
+                        control.onclick = () => {
+                            copy.querySelector('.issue-menu').open = false;
+                            nativeButtons[i]?.click();
+                        };
+                    });
+                    const title = copy.querySelector('.issue-title');
+                    title.onclick = () => original.querySelector('.issue-title').click();
+                    title.onkeydown = event => {
+                        if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); title.click(); }
+                    };
+                    body.replaceChildren(copy);
+                }
+                mirror();
+                const observer = new MutationObserver(mirror);
+                observer.observe(original, {subtree:true, attributes:true, childList:true, characterData:true});
+                saved = {original, table, observer};
+                placedCards.set(item.issue_id, saved);
+            }
+            const anchor = mounted.get(item.book_id).entry;
+            if (item.side === 'before') {
+                // The preceding item in this gap has already been placed.
+                if (saved.table.nextElementSibling !== anchor) container.insertBefore(saved.table, anchor);
+            } else {
+                const last = after.get(item.book_id) || anchor;
+                if (last.nextElementSibling !== saved.table) last.after(saved.table);
+                after.set(item.book_id, saved.table);
+            }
+        }
+        return ids;
     }
 
     function scheduleShelf(delay = 1200) {
@@ -642,12 +713,23 @@ function setupTPBs(parent, apiKey, initialShelf) {
             .map(t => t.volume_id + ':' + t.issue_id));
         shelfBooks = result;
         reconcile(result);
+        const signature = JSON.stringify(result.map(b => [b.id,b.revision]));
+        if (result.length && (readingItems === null || signature !== readingSignature)) {
+            try {
+                readingItems = (await fetchAPI(base + '/reading-order', apiKey)).result;
+                readingSignature = signature;
+            } catch (_) { /* The native list is still usable on an older image. */ }
+        } else if (!result.length) readingItems = [];
         el('find-covers').disabled = !result.some(book => !book.cover &&
             !['queued', 'running'].includes(book.job?.status));
         const grouped = new Set(result.flatMap(book => book.issues
             .filter(item => item.volume_id === parent.id && item.issue_id).map(item => item.issue_id)));
         const rows = [...document.querySelectorAll('#issues-list tr[data-id]')];
-        for (const row of rows) row.hidden = grouped.has(Number(row.dataset.id));
+        const placed = renderPlaced(rows, grouped);
+        for (const row of rows) {
+            const hidden = grouped.has(Number(row.dataset.id)) || placed.has(Number(row.dataset.id));
+            if (row.hidden !== hidden) row.hidden = hidden;
+        }
         const remaining = rows.filter(row => !row.hidden).length;
         document.getElementById('volume-issues').hidden = rows.length > 0 && remaining === 0;
         el('uncollected').hidden = !result.length || !remaining;
@@ -656,11 +738,55 @@ function setupTPBs(parent, apiKey, initialShelf) {
         const busy = result.some(book => ['queued', 'running'].includes(book.job?.status));
         el('all').disabled = busy || !result.some(book => book.owned_count === book.issues.length &&
             !book.missing_extras && book.confidence !== 'estimated' && (!book.build?.verified || book.build.published === false || book.build.recovered.length === book.issues.length));
+        if (!busy && message.textContent === 'Verifying TPB and retiring duplicate originals…')
+            message.textContent = '';
         if (busy || activeSearches.size || result.some(b => displayIssues(b).some(i => i.acquisition === 'queued')))
             scheduleShelf();
         if (!result.length && !background) message.textContent = 'No TPBs yet.';
         else if (message.textContent === 'No TPBs yet.' || message.textContent === 'Loading TPBs and issues…') message.textContent = '';
     }
+
+    function renderReadingOrder(items) {
+        const list = el('reading-list');
+        list.replaceChildren();
+        const books = items.filter(i => i.kind === 'tpb');
+        for (const item of items) {
+            const line = node('div', '');
+            line.className = 'tpb-fields';
+            line.append(node(item.kind === 'tpb' ? 'h3' : 'span',
+                (item.kind === 'tpb' ? item.number : 'Issue #' + item.number) + ' · ' + item.title));
+            if (item.kind === 'issue') {
+                const select = node('select', '');
+                select.setAttribute('aria-label', 'Place issue #' + item.number);
+                select.add(new Option('Original issue order', ''));
+                for (const book of books) {
+                    select.add(new Option('Before ' + book.number + ' · ' + book.title, book.id + ':before'));
+                    select.add(new Option('After ' + book.number + ' · ' + book.title, book.id + ':after'));
+                }
+                select.value = item.book_id ? item.book_id + ':' + item.side : '';
+                select.disabled = !books.length;
+                const save = button('Save position', () => run(async () => {
+                    const [id, side] = select.value.split(':');
+                    const response = await sendAPI('PUT', base + '/reading-order', apiKey, {}, {
+                        issue_cv: item.id, book_id: id ? Number(id) : null, side: side || null});
+                    readingItems = (await response.json()).result;
+                    renderReadingOrder(readingItems);
+                    await shelf();
+                    message.textContent = 'Reading order saved. Komga synchronization queued.';
+                }));
+                line.append(select, save);
+            }
+            list.append(line);
+        }
+    }
+    el('reading-order').onclick = () => run(async () => {
+        const {result} = await fetchAPI(base + '/reading-order', apiKey);
+        readingItems = result;
+        renderReadingOrder(result);
+        el('reading-panel').hidden = false;
+        el('reading-panel').scrollIntoView({block:'start'});
+    });
+    el('reading-close').onclick = () => { el('reading-panel').hidden = true; };
 
     el('import-pullbox').onclick = () => run(async () => {
         message.textContent = 'Looking for existing Pullbox CBZs…';
@@ -689,8 +815,8 @@ function setupTPBs(parent, apiKey, initialShelf) {
 		el('review').replaceChildren();
 		el('submit').textContent = 'Preview';
 		el('submit').disabled = !selected.length || Boolean(editing?.missing_extras &&
-            (!extraChoices?.length || extraChoices.some(cv => !cv || !selected.some(i => i.comicvine_id === cv)) ||
-            new Set(extraChoices).size !== extraChoices.length));
+            (!extraChoices?.length || extraChoices.some(cv => cv && !selected.some(i => i.comicvine_id === cv)) ||
+            new Set(extraChoices.filter(Boolean)).size !== extraChoices.filter(Boolean).length));
 	}
 
 	function renderOrder() {
@@ -742,11 +868,18 @@ function setupTPBs(parent, apiKey, initialShelf) {
         extraChoices = (book?.extra_requirements || []).map(r => r.selected_cv);
         const extraPanel = el('extra-review');
         extraPanel.replaceChildren();
+        pendingIssuesInput = node('textarea', '');
+        pendingIssuesInput.rows = 2;
+        pendingIssuesInput.placeholder = 'Batman (2025) #12';
+        pendingIssuesInput.setAttribute('aria-label', 'Additional upcoming issues, one per line');
+        const pendingField = node('label', 'Upcoming issues (optional, one per line: Series (year) #number)');
+        pendingField.append(pendingIssuesInput);
+        extraPanel.append(pendingField);
         if (book?.missing_extras) {
             extraPanel.append(node('p', 'Confirm each extra issue below, then arrange the complete reading order. No order is inferred.'));
             for (const [index, requirement] of (book.extra_requirements || []).entries()) {
                 const select = node('select', '');
-                select.add(new Option('Select exact issue', ''));
+                select.add(new Option('Keep pending / not released', ''));
                 for (const match of requirement.matches) {
                     select.add(new Option(label(match) + (match.owned ? ' · Owned' : ' · Missing') +
                         (!match.exact_year ? ' · Different run: verify' : ''), match.comicvine_id));
@@ -761,6 +894,8 @@ function setupTPBs(parent, apiKey, initialShelf) {
                 select.onchange = () => {
                     const cv = Number(select.value) || null;
                     const match = requirement.matches.find(m => m.comicvine_id === cv);
+                    const previous = extraChoices[index];
+                    if (previous && previous !== cv) selected = selected.filter(i => i.comicvine_id !== previous);
                     extraChoices[index] = cv;
                     if (match && !selected.some(i => i.comicvine_id === cv)) selected.push(match);
                     renderOrder();
@@ -911,17 +1046,14 @@ function setupTPBs(parent, apiKey, initialShelf) {
 				const selectors = candidate.refs.map(ref => {
 					const labelNode = node('label', ref.series_name + ' #' + ref.number + (ref.year ? ' (' + ref.year + ')' : ''));
 					const select = node('select', '');
-					select.add(new Option(ref.matches.length ? 'Select the exact run' : 'Not in local catalog', ''));
+					select.add(new Option('Keep pending / not released', ''));
 					for (const item of ref.matches) select.add(new Option(label(item) + (item.owned === true ? ' · Owned' : item.owned === false ? ' · Missing' : ''), item.comicvine_id));
-					if (ref.matches.length === 1) select.value = ref.matches[0].comicvine_id;
+					if (ref.matches.length === 1 && (ref.matches[0].parent || ref.year))
+                        select.value = ref.matches[0].comicvine_id;
 					labelNode.append(select);
 					box.append(labelNode);
                     if (!ref.matches.length) {
-                        const link = node('a', 'Add series to library, then refresh matches');
-                        link.href = url_base + '/add';
-                        link.target = '_blank';
-                        link.rel = 'noopener';
-                        box.append(link);
+                        box.append(node('small', 'This issue remains required. Refresh the series when it becomes available.'));
                     }
                     return select;
 				});
@@ -930,8 +1062,11 @@ function setupTPBs(parent, apiKey, initialShelf) {
                     const refs = choices.filter(Boolean);
                     if (!refs.some(r => r.parent))
                         throw Error('Confirm at least one issue from this series.');
-                    const extras = candidate.refs.filter((r, i) => !choices[i]).map(r =>
-                        r.series_name + (r.year ? ' (' + r.year + ')' : '') + ' #' + r.number);
+                    const extras = candidate.refs.flatMap((r,i) => {
+                        if (choices[i]) return [];
+                        const year = selectors[i].value === 'parent-pending' ? r.current_run_year : r.year;
+                        return [r.series_name + (year ? ' (' + year + ')' : '') + ' #' + r.number];
+                    });
 					if (new Set(refs.map(r => r.comicvine_id)).size !== refs.length) throw Error('Duplicate issue. Review the list.');
                         if (shelfBooks.some(b => b.isbn === candidate.isbn ||
                             (candidate.volume && b.volume === candidate.volume)))
@@ -963,9 +1098,12 @@ function setupTPBs(parent, apiKey, initialShelf) {
                             m.comicvine_id === Number(select.value)));
                         addMetadata = {isbn: candidate.isbn, confidence: 'manual', edition: candidate.edition,
                             evidence: candidate.source + '\nCatalog lists: ' + candidate.statement};
-                        const remaining = candidate.refs.filter((r,i) => !selected.some(m => m.comicvine_id === Number(selectors[i].value)));
-                        if (remaining.length) addMetadata.missing_extras = remaining.map(r =>
-                            r.series_name + (r.year ? ' (' + r.year + ')' : '') + ' #' + r.number);
+                        const remaining = candidate.refs.flatMap((r,i) => {
+                            if (selected.some(m => m.comicvine_id === Number(selectors[i].value))) return [];
+                            const year = selectors[i].value === 'parent-pending' ? r.current_run_year : r.year;
+                            return [r.series_name + (year ? ' (' + year + ')' : '') + ' #' + r.number];
+                        });
+                        if (remaining.length) addMetadata.missing_extras = remaining;
                         renderOrder();
                         message.textContent = 'Only confirmed issues were filled. Unresolved issues remain required after saving.';
                         el('title').scrollIntoView({block: 'center'});
@@ -1025,6 +1163,9 @@ function setupTPBs(parent, apiKey, initialShelf) {
 		event.preventDefault();
 		run(async () => {
 			if (!reviewed) {
+                const upcoming = pendingIssuesInput.value.split('\n').map(x => x.trim()).filter(Boolean);
+                if (upcoming.length > 100 || upcoming.some(x => x.length > 255 || !/^[^;]+\s+#\s*\d{1,6}$/.test(x)))
+                    throw Error('Enter upcoming issues as Series (year) #number, one per line.');
 				const data = {
 					title: el('title').value, volume: Number(el('volume').value) || null,
 					isbn: el('isbn').value, issues: selected.map(i => ({comicvine_id: i.comicvine_id}))
@@ -1040,6 +1181,7 @@ function setupTPBs(parent, apiKey, initialShelf) {
                         throw Error('This volume number is already on the shelf.');
                     const book = {...data, isbn: result.isbn};
                     if (addMetadata?.isbn === result.isbn) Object.assign(book, addMetadata);
+                    if (upcoming.length) book.missing_extras = [book.missing_extras, ...upcoming].filter(Boolean).join('; ');
                     const parentNumbers = new Map(parent.issues.map(i => [i.comicvine_id, Number(i.issue_number)]));
                     const first = b => Math.min(Infinity, ...b.issues.map(i => parentNumbers.get(i.comicvine_id))
                         .filter(n => Number.isFinite(n)));
@@ -1059,7 +1201,9 @@ function setupTPBs(parent, apiKey, initialShelf) {
 			}
 			if (editing) {
 				await sendAPI('PUT', base + '/' + editing.id, apiKey, {},
-					{...reviewed, revision: editing.revision, ...(editing.missing_extras ? {extra_choices: extraChoices} : {})});
+					{...reviewed, revision: editing.revision,
+                     pending_issues: pendingIssuesInput.value.split('\n').map(x => x.trim()).filter(Boolean),
+                     ...(editing.missing_extras ? {extra_choices: extraChoices} : {})});
 			} else {
 				await sendAPI('PUT', mapURL, apiKey, {}, addPreview);
 			}

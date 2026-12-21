@@ -209,3 +209,24 @@ class BoundariesTests(LibraryFixture):
             result = self.request('POST', '/1/resolve-extra', {'label':label})
             self.assertEqual(result['choices'], [{'series_cv':102,'series_name':'Action Comics','year':2016}])
             native.assert_not_called()
+
+    def test_future_current_run_remains_pending_after_review(self):
+        self.apply([dict(title='Upcoming', issue_range=[1,1], missing_extras=['Superman (2023) #9'])])
+        body = dict(title='Upcoming', isbn='', volume=None, revision=1,
+                    issues=[{'comicvine_id':501}], extra_choices=[None],
+                    pending_issues=['Superman Annual (2027) #1'])
+        self.request('PUT', '/1', body)
+        book = self.request()[0]
+        self.assertEqual(book['missing_extras'], 'Superman (2023) #9; Superman Annual (2027) #1')
+        self.request('POST','/1/assemble',status=409)
+        with patch('backend.implementations.comicvine.ComicVine') as cv:
+            cv.return_value.fetch_volume = AsyncMock(return_value=dict(
+                comicvine_id=101,title='Superman',year=2023,issues=[]))
+            result = self.request('POST','/1/resolve-extra',{'label':'Superman (2023) #9'})
+            self.assertTrue(result['pending'])
+            cv.return_value.search_volumes.assert_not_called()
+        self.db.execute("""INSERT INTO issues(id,comicvine_id,volume_id,issue_number,calculated_issue_number)
+                           VALUES(9,509,1,'9',9)""")
+        book = self.request()[0]
+        self.assertEqual(book['extra_requirements'][0]['selected_cv'],509)
+        self.assertIsNone(book['extra_requirements'][1]['selected_cv'])

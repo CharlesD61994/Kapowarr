@@ -71,3 +71,21 @@ class KomgaTests(LibraryFixture):
         for date in (datetime(2026,12,22,23,59,tzinfo=tz), datetime(2026,7,21,23,59,tzinfo=tz)):
             next_run = datetime.fromtimestamp(schedule_next('wednesday_refresh', schedule, date), tz)
             self.assertEqual((next_run.weekday(), next_run.hour), (2,0))
+
+    def test_position_changes_sort_but_not_issue_number(self):
+        path = self.paths[0].parent / '25.cbz'
+        path.write_bytes(self.paths[0].read_bytes())
+        self.db.execute("""INSERT INTO issues(id,comicvine_id,volume_id,issue_number,calculated_issue_number)
+                         VALUES(10,510,1,'25',25)""")
+        self.db.execute('INSERT INTO files(filepath,size) VALUES (?,?)',(str(path),path.stat().st_size))
+        self.db.execute('INSERT INTO issues_files VALUES (?,10,0)',(self.db.lastrowid,))
+        self.db.connection.commit()
+        rows = self.request('PUT','/reading-order',{'issue_cv':510,'book_id':1,'side':'before'})
+        self.assertEqual([(r['kind'],r['id']) for r in rows], [('issue',510),('tpb',1)])
+        result = komga.expected_numbers(self.db,[1],self.root)['1/Superman/25.cbz']
+        self.assertEqual(result['number'],'25')
+        self.assertLess(result['numberSort'],15)
+        self.assertEqual(self.db.execute('SELECT issue_number,calculated_issue_number FROM issues WHERE id=10').fetchone()[:],('25',25))
+        self.request('PUT','/reading-order',{'issue_cv':510,'book_id':None,'side':None})
+        self.assertEqual(komga.expected_numbers(self.db,[1],self.root)['1/Superman/25.cbz']['numberSort'],25)
+        self.request('PUT','/reading-order',{'issue_cv':501,'book_id':1,'side':'after'},400)

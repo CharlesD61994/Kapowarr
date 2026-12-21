@@ -8,7 +8,7 @@ import os
 import re
 import shutil
 from pathlib import Path
-from zipfile import BadZipFile
+from zipfile import BadZipFile, ZipFile
 
 from backend.features.tpb import archive
 from backend.features.tpb.storage import archive_path, unchanged
@@ -94,11 +94,17 @@ def _equivalent(a, b):
             and [p['sha256'] for p in a['pages']] == [p['sha256'] for p in b['pages']])
 
 
-def _individual(path, root, cv, entry):
+def _individual(path, root, cv, entry, *, retire=False):
     try:
         current = archive.inspect_source(path, root, cv=cv)
-        if not current.indexed and _equivalent(current.entries[cv], entry):
-            return current
+        if not current.indexed:
+            original = current.entries[cv]
+            # Retirement only: a re-import or metadata manager may rewrite
+            # ComicInfo. The TPB already preserves the original ComicInfo.
+            # Every page must still match in the exact reading order.
+            if _equivalent(original, entry) or (retire and
+                    [p['sha256'] for p in original['pages']] == [p['sha256'] for p in entry['pages']]):
+                return current
     except (OSError, ValueError, RuntimeError, BadZipFile):
         pass
     return None
@@ -154,26 +160,33 @@ def publish(db, book, source, private, adopted=None):
 
     # All series participate, but never remove shared/unverified files or
     # alternate editions. Re-check both archive and native associations.
+    retained = []
     for cv in book['issues']:
         entry = final.entries[cv]
         candidates = db.execute("""SELECT f.id,f.filepath,i.id,i.volume_id
              FROM issues i JOIN issues_files m ON i.id=m.issue_id
              JOIN files f ON f.id=m.file_id
              WHERE i.comicvine_id=? AND f.id<>?
-               AND NOT EXISTS(SELECT 1 FROM volume_files vf WHERE vf.file_id=f.id)
-               AND NOT EXISTS(SELECT 1 FROM issues_files other
-                              WHERE other.file_id=f.id AND other.issue_id<>i.id)
                AND NOT EXISTS(SELECT 1 FROM tpb_publications p WHERE p.path=f.filepath)
              """, (cv, fid)).fetchall()
         for file_id, filename, issue_id, volume_id in candidates:
             original = Path(filename)
+            if not original.exists() and not original.is_symlink():
+                continue
+            links = db.execute('SELECT issue_id FROM issues_files WHERE file_id=?', (file_id,)).fetchall()
+            if ([r[0] for r in links] != [issue_id]
+                    or db.execute('SELECT 1 FROM volume_files WHERE file_id=?', (file_id,)).fetchone()):
+                retained.append(f'CV{cv}: shared file')
+                continue
             try:
                 own_folder, own_root = _folder(db, volume_id)
                 original.relative_to(own_folder)
             except (OSError, ValueError):
+                retained.append(f'CV{cv}: file outside its series folder')
                 continue
-            current = _individual(original, own_root, cv, entry)
+            current = _individual(original, own_root, cv, entry, retire=True)
             if current is None:
+                retained.append(f'CV{cv}: different pages or unsupported archive')
                 continue
             if not unchanged(path, final.version, final.sha):
                 raise ValueError('Published archive changed; remaining sources preserved')
@@ -181,6 +194,7 @@ def publish(db, book, source, private, adopted=None):
                                (file_id,)).fetchall()
             if ([r[0] for r in links] != [issue_id]
                     or db.execute('SELECT 1 FROM volume_files WHERE file_id=?', (file_id,)).fetchone()):
+                retained.append(f'CV{cv}: file associations changed')
                 continue
             _remove(original, own_root, current.sha)
             db.execute('DELETE FROM issues_files WHERE file_id=? AND issue_id=?', (file_id, issue_id))
@@ -210,6 +224,7 @@ def publish(db, book, source, private, adopted=None):
     _remove(archive_path(private, final.sha), private, final.sha)
     if row and row['sha'] != final.sha:
         _remove(archive_path(private, row['sha']), private, row['sha'])
+    return list(dict.fromkeys(retained))
 
 
 def _restore_name(entry, cv, number):
@@ -298,6 +313,20 @@ def managed_paths(db):
     return {r[0] for r in db.execute('SELECT path FROM tpb_publications WHERE active=1')}
 
 
+def indexed_collection(path):
+    """Do not send reversible local collections to filename-based native import."""
+    path = Path(path)
+    if path.suffix.casefold() != '.cbz' or path.is_symlink():
+        return False
+    try:
+        if not path.is_file() or path.stat().st_size > archive.MAX_BYTES:
+            return False
+        with ZipFile(path) as z:
+            return archive.INDEX in z.namelist()
+    except (OSError, BadZipFile, ValueError):
+        return False
+
+
 def native_bindings(db, volume_id):
     """Registered TPBs may cover issues in a different series folder."""
     result = {}
@@ -347,4 +376,44 @@ def hidden_collected_volumes(db):
         if any(path not in published and (Path(path).exists() or Path(path).is_symlink()) for (path,) in files):
             continue
         hidden.add(vid)
+    # Native ComicVine also has separate collected-edition runs. Hide an
+    # accidental duplicate only when every surviving associated file is the
+    # exact, verified publication of its same-title/year native parent.
+    # No deletion, no name-only matching, and no hiding independent editions.
+    aliases = db.execute("""SELECT v.id,v.title,v.year,v.folder,v.special_version FROM volumes v
+        WHERE NOT EXISTS (SELECT 1 FROM tpb_books b WHERE b.series_cv=v.comicvine_id)
+        AND EXISTS (SELECT 1 FROM volumes parent JOIN tpb_books b ON b.series_cv=parent.comicvine_id
+            JOIN tpb_publications p ON p.book_id=b.id AND p.active=1
+            WHERE parent.id<>v.id AND parent.title=v.title COLLATE NOCASE AND parent.year=v.year)
+        """).fetchall()
+    for vid, title, year, folder, special in aliases:
+        if vid in hidden:
+            continue
+        paths = {r[0] for r in db.execute("""SELECT f.filepath FROM files f
+            JOIN issues_files m ON m.file_id=f.id JOIN issues i ON i.id=m.issue_id
+            WHERE i.volume_id=? UNION SELECT f.filepath FROM files f
+            JOIN volume_files m ON m.file_id=f.id WHERE m.volume_id=?""", (vid, vid))}
+        if any(Path(p).is_symlink() for p in paths):
+            continue
+        paths = {p for p in paths if Path(p).is_file()}
+        confirmed = set()
+        same_folder = False
+        for path, sha, stamp in db.execute("""SELECT p.path,p.sha,p.stamp FROM tpb_publications p
+            JOIN tpb_books b ON p.book_id=b.id JOIN volumes v ON v.comicvine_id=b.series_cv
+            WHERE p.active=1 AND v.id<>? AND v.title=? COLLATE NOCASE AND v.year=?""", (vid,title,year)):
+            if path not in verified:
+                verified[path] = unchanged(Path(path), json.loads(stamp), sha)
+            if not verified[path]:
+                continue
+            same_folder |= bool(folder and Path(path).parent == Path(folder))
+            if path in paths:
+                confirmed.add(path)
+            # A byte-for-byte duplicate at a different path is still the same
+            # verified edition. Keep it physically intact; hide the alias only.
+            for candidate in paths - confirmed:
+                if indexed_collection(candidate) and unchanged(Path(candidate), json.loads(stamp), sha):
+                    confirmed.add(candidate)
+        if (paths and confirmed == paths) or (not paths and same_folder and
+                special in ('tpb','hard-cover','volume-as-issue','omnibus')):
+            hidden.add(vid)
     return hidden

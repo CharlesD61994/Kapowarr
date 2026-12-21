@@ -9,6 +9,7 @@
 				<button id="tpb-import">Import JSON</button>
 				<button id="tpb-import-pullbox">Import Pullbox TPBs</button>
 				<button id="tpb-export">Export JSON</button>
+                <button id="tpb-reading-order">Reading order</button>
 				<button id="tpb-find-covers" disabled>Find all missing covers</button>
 				<button id="tpb-all" disabled>Assemble all</button>
 			</div>
@@ -74,6 +75,12 @@
 			</div>
 		</fieldset>
 	</form>
-	<div id="tpb-books"></div>
+	<fieldset id="tpb-reading-panel" hidden>
+        <legend>Reading order</legend>
+        <p>Place individual issues before or after a TPB. Original issue numbers stay unchanged; the order is synchronized to Komga.</p>
+        <div id="tpb-reading-list"></div>
+        <button type="button" id="tpb-reading-close">Close</button>
+    </fieldset>
+    <div id="tpb-books"></div>
 </section>
 

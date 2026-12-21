@@ -467,3 +467,59 @@
         overscroll-behavior: contain;
     }
 }
+
+/* Interleaved individual issue cards use the native issue appearance. */
+#tpb-books .tpb-placed-issue {display:block;width:100%;min-width:0;margin:0;border:0;}
+#tpb-books .tpb-placed-issue tbody {display:block;}
+#tpb-books .tpb-placed-issue tr {
+	display: grid;
+	grid-template-areas: "monitor number status" "monitor title title" ". date actions";
+	grid-template-columns: 44px minmax(0, 1fr) 90px;
+	align-items: center;
+	column-gap: .5rem;
+	row-gap: .35rem;
+	min-width: 0;
+	min-height: 6.5rem;
+	background: var(--foreground-color);
+	border: 1px solid var(--border-color);
+	border-radius: .65rem;
+	padding: .8rem;
+}
+#tpb-books .tpb-placed-issue tr[hidden] { display: none; }
+#tpb-books .tpb-placed-issue .issue-entry td { min-width: 0; width: auto; padding: 0; border: 0; overflow-wrap: anywhere; }
+#tpb-books .tpb-placed-issue .issue-monitored { grid-area: monitor; align-self: center; }
+#tpb-books .tpb-placed-issue .issue-number { grid-area: number; font-weight: 750; font-size: 1.14rem; }
+#tpb-books .tpb-placed-issue .issue-number::before { content: 'Issue #'; }
+#tpb-books .tpb-placed-issue .issue-title { grid-area: title; font-size: 1rem; }
+#tpb-books .tpb-placed-issue .issue-date { grid-area: date; color: var(--dimmed-text-color); font-size: .88rem; }
+#tpb-books .tpb-placed-issue .issue-status { grid-area: status; justify-self: end; margin-right: .65rem; }
+#tpb-books .tpb-placed-issue .action-column { grid-area: actions; display: flex; align-items: center; justify-content: flex-end; gap: .15rem; }
+#tpb-books .tpb-placed-issue .issue-entry button { height: 44px; min-width: 44px; border-radius: .35rem; }
+#tpb-books .tpb-placed-issue .issue-entry button:hover { background: var(--hover-color); }
+#tpb-books .tpb-placed-issue .issue-entry img, #tpb-books .tpb-placed-issue .issue-entry svg { width: 22px; }
+#tpb-books .tpb-placed-issue .action-column > :not(:first-child) { margin-left: 0; }
+#tpb-books .tpb-placed-issue .issue-menu { position: relative; }
+#tpb-books .tpb-placed-issue .issue-menu > summary { display: grid; place-items: center; width: 44px; height: 44px; list-style: none; cursor: pointer; font-size: 1.7rem; }
+#tpb-books .tpb-placed-issue .issue-menu > summary::-webkit-details-marker { display: none; }
+#tpb-books .tpb-placed-issue .issue-menu-content {
+	position: absolute;
+	right: 0;
+	top: calc(100% + .2rem);
+	z-index: 7;
+	display: flex;
+	gap: .15rem;
+	background: var(--foreground-color);
+	border: 1px solid var(--border-color);
+	border-radius: .45rem;
+	padding: .3rem;
+	box-shadow: 0 .3rem .9rem #0003;
+}
+@media (min-width: 720px) {
+	#tpb-books .tpb-placed-issue tr {
+		grid-template-columns: 44px minmax(6rem, .18fr) minmax(0, 1fr) minmax(7rem, .25fr) 44px 96px;
+		grid-template-areas: "monitor number title date status actions";
+		min-height: 5.5rem;
+		gap: .9rem;
+	}
+}
+
