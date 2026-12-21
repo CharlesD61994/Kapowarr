@@ -376,3 +376,64 @@
 #volume-issues.tpb-initializing { display: none !important; }
 #tpb-panel .tpb-collected .tpb-menu-content { min-width: 11rem; }
 #tpb-status:empty { display: none; }
+
+/* Mobile Safari changes the visible viewport as its address bar moves.
+   Let the document scroll naturally instead of clipping the shelf inside a
+   fixed 100dvh nested scroller. Keep the familiar navigation in view. */
+@media (max-width: 720px) {
+    body:has(#volume-content) {
+        height: auto;
+        min-height: 100vh;
+        min-height: 100svh;
+        overflow: visible;
+    }
+    body:has(#volume-content) > header {
+        flex: 0 0 var(--header-height);
+        position: sticky;
+        top: 0;
+        z-index: 3;
+    }
+    body:has(#volume-content) > .nav-main {
+        flex: 1 0 auto;
+        display: block;
+        min-width: 0;
+    }
+    .nav-main > .loading-container {
+        height: auto;
+        min-width: 0;
+    }
+    .loading-container > #loading-screen,
+    .loading-container > main {
+        height: auto;
+        min-height: calc(100svh - var(--header-height));
+    }
+    .loading-container > main {
+        display: block;
+    }
+    .loading-container > main > .tool-bar-container {
+        position: sticky;
+        top: var(--header-height);
+        z-index: 2;
+    }
+    .loading-container > main > #volume-content {
+        display: block;
+        overflow: visible;
+        min-width: 0;
+        overflow-wrap: anywhere;
+    }
+    #volume-content .volume-info {
+        overflow: visible;
+    }
+    body:has(#volume-content) #nav-bar {
+        position: fixed;
+        top: var(--header-height);
+        bottom: 0;
+        overflow-y: auto;
+        z-index: 4;
+    }
+    body:has(#volume-content) > .window[show-window] {
+        position: fixed;
+        z-index: 5;
+        overscroll-behavior: contain;
+    }
+}

@@ -133,7 +133,7 @@ issueSort.addEventListener('change', () => {
     sortIssues();
 });
 function fillTable(issues, api_key) {
-	ViewEls.issues_list.innerHTML = '';
+	const fragment = document.createDocumentFragment();
 
 	for (const obj of issues) {
 
@@ -141,7 +141,7 @@ function fillTable(issues, api_key) {
 		entry.dataset.id = obj.id;
         entry.dataset.issueSort = obj.calculated_issue_number ?? parseFloat(obj.issue_number) ?? 0;
         entry.dataset.issueNumber = obj.issue_number;
-		ViewEls.issues_list.appendChild(entry);
+		fragment.appendChild(entry);
 
 		const inst = new IssueEntry(obj.id, api_key, entry);
 
@@ -186,6 +186,7 @@ function fillTable(issues, api_key) {
 			showConvert(api_key, obj.id);
 		};
 	};
+    ViewEls.issues_list.replaceChildren(fragment);
     sortIssues();
 };
 
@@ -759,6 +760,7 @@ function submitManagedIssues(api_key) {
 
 function fillIssueMatchTable(issues) {
 	const table = document.querySelector('#issue-match-table tbody');
+	const fragment = document.createDocumentFragment();
 	issues.forEach(issue => {
 		const entry = ViewEls.pre_build.match.cloneNode(true);
 
@@ -768,8 +770,9 @@ function fillIssueMatchTable(issues) {
 		entry.querySelector('td:nth-child(3)').innerText = issue.title;
 		entry.querySelector('td:nth-child(4)').innerText = issue.date;
 
-		table.appendChild(entry);
+		fragment.appendChild(entry);
 	});
+	table.appendChild(fragment);
 };
 
 function showMatchIssue() {
@@ -998,10 +1001,14 @@ function showInfoWindow(window) {
 
 usingApiKey()
 .then(api_key => {
-	fetchAPI(`/volumes/${volume_id}`, api_key)
-	.then(json => {
+	const volumeRequest = fetchAPI(`/volumes/${volume_id}`, api_key);
+	// Start the independent shelf request before building the native issue rows.
+	const initialShelf = fetchTPBShelf(volume_id, api_key);
+	// A failed shelf request is handled by setupTPBs after the volume loads.
+	initialShelf.catch(() => {});
+	volumeRequest.then(json => {
 		fillPage(json.result, api_key);
-		setupTPBs(json.result, api_key);
+		setupTPBs(json.result, api_key, initialShelf);
 	})
 	.catch(e => {
 		if (e.status === 404)

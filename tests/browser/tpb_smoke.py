@@ -81,13 +81,24 @@ def smoke(browser, width):
         manual_searches = []
         simulated_job = None
         polls = 0
+        initial_volume = None
+        initial_shelf_requested = False
 
         def handle(route):
-            nonlocal polls
+            nonlocal polls, initial_volume, initial_shelf_requested
             req = route.request
             url = urlsplit(req.url)
             if url.hostname != 'fixture.test' or (url.path.endswith('/cover') and '/tpbs/' not in url.path):
                 return route.abort()
+            # Sequential fetching would leave this initial series request held.
+            if req.method == 'GET' and url.path == '/api/volumes/1' and not initial_shelf_requested:
+                initial_volume = route
+                return
+            if req.method == 'GET' and url.path == '/api/volumes/1/tpbs' and not initial_shelf_requested:
+                initial_shelf_requested = True
+                if initial_volume is not None:
+                    waiting, initial_volume = initial_volume, None
+                    handle(waiting)
             if url.path == '/api/issues/4/manualsearch':
                 manual_searches.append(url.path)
                 return route.fulfill(json={'result': []})
@@ -129,7 +140,10 @@ def smoke(browser, width):
         """ % key)
         page.goto('http://fixture.test/volumes/1')
         page.get_by_text('No TPBs yet.', exact=True).wait_for()
+        assert initial_shelf_requested
         assert page.locator('#volume-issues').is_visible()
+        assert page.eval_on_selector('#volume-content', 'el => getComputedStyle(el).overflowY') == (
+            'visible' if width <= 720 else 'auto')
         assert page.locator('#issues-list tr[data-id="1"]').is_visible()
         assert page.eval_on_selector('#issues-list tr[data-id="3"]', 'el => getComputedStyle(el).display') == 'grid'
         native = page.locator('#issues-list tr[data-id="3"]')
@@ -327,6 +341,18 @@ def smoke(browser, width):
         page.get_by_text('Save TPB', exact=True).click()
         extra.get_by_text('1 / 3 owned').wait_for()
         assert extra.get_by_role('button', name='Review extra issues').count() == 0
+        # Simulate the browser chrome changing the visible viewport height.
+        if width <= 720:
+            page.set_viewport_size({'width': width, 'height': 700})
+            page.evaluate('window.scrollTo(0, document.scrollingElement.scrollHeight)')
+            assert page.evaluate('window.scrollY') > 0
+            assert abs(page.eval_on_selector('header', 'el => el.getBoundingClientRect().top')) < 2
+            assert page.eval_on_selector('.tool-bar-container', """
+                el => Math.abs(el.getBoundingClientRect().top -
+                    document.querySelector('header').getBoundingClientRect().bottom) < 2
+            """)
+            page.set_viewport_size({'width': width, 'height': 844})
+            page.evaluate('window.scrollTo(0, 0)')
         # Dark mode remains themed without changing cover colors.
         page.evaluate("document.documentElement.classList.add('dark-mode')")
         assert page.eval_on_selector('#tpb-panel', 'el => el.scrollWidth <= el.clientWidth')

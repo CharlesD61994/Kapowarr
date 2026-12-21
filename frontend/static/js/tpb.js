@@ -1,5 +1,12 @@
 // Use Kapowarr's existing authenticated library, including unmonitored issues.
-function setupTPBs(parent, apiKey) {
+function fetchTPBShelf(volumeId, apiKey) {
+	return Promise.all([
+		fetchAPI('/volumes/' + volumeId + '/tpbs', apiKey),
+		fetchAPI('/system/tasks', apiKey).catch(() => null)
+	]);
+}
+
+function setupTPBs(parent, apiKey, initialShelf) {
 	const base = '/volumes/' + parent.id + '/tpbs';
 	const el = name => document.getElementById('tpb-' + name);
 	const form = el('form');
@@ -622,14 +629,11 @@ function setupTPBs(parent, apiKey) {
         }, delay);
     }
 
-    async function shelf(background = false) {
+    async function shelf(background = false, request = null) {
         clearTimeout(refresh);
         const generation = ++shelfGeneration;
         // Fetch task state separately, but preserve book data if this endpoint fails.
-        const [{result}, tasks] = await Promise.all([
-            fetchAPI(base, apiKey),
-            fetchAPI('/system/tasks', apiKey).catch(() => null)
-        ]);
+        const [{result}, tasks] = await (request || fetchTPBShelf(parent.id, apiKey));
         if (generation !== shelfGeneration || (background && pending)) {
             refreshOnRelease = true;
             return;
@@ -655,7 +659,7 @@ function setupTPBs(parent, apiKey) {
         if (busy || activeSearches.size || result.some(b => displayIssues(b).some(i => i.acquisition === 'queued')))
             scheduleShelf();
         if (!result.length && !background) message.textContent = 'No TPBs yet.';
-        else if (message.textContent === 'No TPBs yet.') message.textContent = '';
+        else if (message.textContent === 'No TPBs yet.' || message.textContent === 'Loading TPBs and issues…') message.textContent = '';
     }
 
     el('import-pullbox').onclick = () => run(async () => {
@@ -1079,7 +1083,8 @@ function setupTPBs(parent, apiKey) {
 		else scheduleShelf(150);
 	});
 	run(async () => {
-		try { await shelf(); }
+		message.textContent = 'Loading TPBs and issues…';
+		try { await shelf(false, initialShelf); }
 		finally {
 			document.getElementById('volume-issues').classList.remove('tpb-initializing');
 		}
