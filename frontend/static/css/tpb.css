@@ -542,3 +542,16 @@
 	border-radius: 5px;
 	resize: vertical;
 }
+
+#tpb-status.tpb-toast:not(:empty) {
+	position: fixed;
+	z-index: 20;
+	left: 1rem;
+	right: 1rem;
+	bottom: calc(1rem + env(safe-area-inset-bottom));
+	padding: .8rem 1rem;
+	border: 2px solid var(--accent-color);
+	border-radius: 8px;
+	background: var(--background-color);
+	color: var(--text-color);
+}

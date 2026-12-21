@@ -45,6 +45,15 @@ function setupTPBs(parent, apiKey, initialShelf) {
 		return control;
 	}
 
+    let toastTimer;
+    // The status line sits at the top of the panel, often off screen on a phone.
+    function notify(text) {
+        message.textContent = text;
+        message.classList.add('tpb-toast');
+        clearTimeout(toastTimer);
+        toastTimer = setTimeout(() => message.classList.remove('tpb-toast'), 8000);
+    }
+
 	async function run(action) {
 		if (pending) return;
 		pending = true;
@@ -55,7 +64,7 @@ function setupTPBs(parent, apiKey, initialShelf) {
 			await action();
 		} catch (error) {
 			const body = error instanceof Response ? await error.json().catch(() => null) : null;
-			message.textContent = body?.error || error.message || 'Could not load TPB data. Please retry.';
+			notify(body?.error || error.message || 'Could not load TPB data. Please retry.');
 
 		} finally {
 			el('map').disabled = el('add-lookup').disabled = form.querySelector('fieldset').disabled = false;
@@ -100,12 +109,13 @@ function setupTPBs(parent, apiKey, initialShelf) {
     }
 
     async function findExtra(book, extraLabel, seriesCv) {
+        notify('Searching for ' + extraLabel + '…');
         const response = await sendAPI('POST', base + '/' + book.id + '/resolve-extra', apiKey, {},
             seriesCv ? {label: extraLabel, series_cv: seriesCv} : {label: extraLabel});
         const {result} = await response.json();
         if (result.pending) {
             await shelf();
-            message.textContent = result.message || 'Not released / not yet listed. Kept as a required issue.';
+            notify(result.message || 'Not released / not yet listed. Kept as a required issue.');
             return;
         }
         if (result.choices) {
@@ -121,15 +131,15 @@ function setupTPBs(parent, apiKey, initialShelf) {
         if (!item?.issue_id) throw Error('Issue could not be resolved.');
         expanded.add(book.id);
         await shelf();
-        message.textContent = item.owned ? 'Issue already owned · confirm the extra issues and reading order.' :
-            'Issue found in ' + label(item) + ' · confirm the extra issues and reading order.';
+        notify(item.owned ? 'Issue already owned · confirm the extra issues and reading order.' :
+            'Issue found in ' + label(item) + ' · confirm the extra issues and reading order.');
         if (item.upcoming && !item.owned) {
-            message.textContent = 'Upcoming · ' + (item.release_date || '') + ' · monitored by TPB';
+            notify('Upcoming · ' + (item.release_date || '') + ' · monitored by TPB');
         } else if (!item.owned && item.acquisition === 'none') {
             const queued = await queueSearch(item);
             await shelf();
-            message.textContent = (queued ? 'Issue search queued' : 'Issue search already in progress') +
-                ' · confirm the extra issues and reading order.';
+            notify((queued ? 'Issue search queued' : 'Issue search already in progress') +
+                ' · confirm the extra issues and reading order.');
         }
     }
 
@@ -149,7 +159,7 @@ function setupTPBs(parent, apiKey, initialShelf) {
 
     async function searchIssue(item) {
         if (await queueSearch(item)) {
-            message.textContent = 'Issue search queued · ' + label(item);
+            notify('Issue search queued · ' + label(item));
         }
         await shelf();
     }
@@ -167,9 +177,9 @@ function setupTPBs(parent, apiKey, initialShelf) {
             } catch (error) { failures++; }
         }
         await shelf();
-        message.textContent = queued + ' issue search' + (queued === 1 ? '' : 'es') + ' queued' +
+        notify(queued + ' issue search' + (queued === 1 ? '' : 'es') + ' queued' +
             (failures ? ' · ' + failures + ' could not be queued' : '') +
-            (!queued && !failures ? ' · no eligible missing issues (already queued or unresolved)' : '');
+            (!queued && !failures ? ' · no eligible missing issues (already queued or unresolved)' : ''));
     }
 
 	function titleIcon(control, file, name) {
@@ -511,7 +521,7 @@ function setupTPBs(parent, apiKey, initialShelf) {
                                 expanded.delete(book.id);
                                 toggle.click();
                             }
-                            message.textContent = 'Search missing issues individually below. No monitoring changes required.';
+                            notify('Search missing issues individually below. No monitoring changes required.');
                         }), 'search.svg', eligible ? 'Search missing issues' : 'Review missing issues');
                         if (!eligible) {
                             search.title = 'Open the issues below to search individually, including unmonitored issues';
@@ -963,7 +973,7 @@ function setupTPBs(parent, apiKey, initialShelf) {
         } else if (!result.length) readingItems = [];
         el('find-covers').disabled = !result.some(book => !book.cover &&
             !['queued', 'running'].includes(book.job?.status));
-        const grouped = new Set(result.flatMap(book => book.issues
+        const grouped = new Set(result.flatMap(book => displayIssues(book)
             .filter(item => item.volume_id === parent.id && item.issue_id).map(item => item.issue_id)));
         const rows = [...document.querySelectorAll('#issues-list tr[data-id]')];
         const placed = renderPlaced(rows, grouped);
