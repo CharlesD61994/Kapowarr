@@ -1255,6 +1255,8 @@ class Library:
                     for i in vd["issues"] or []
                 )
             )
+            from backend.features.tpb.library import record_release_dates
+            record_release_dates(cursor, vd["issues"] or [])
 
             volume = Volume(volume_id)
 
@@ -1552,6 +1554,8 @@ def refresh_and_scan(
         }
             for isd in issue_datas
         ))
+    from backend.features.tpb.library import record_release_dates
+    record_release_dates(cursor, issue_datas)
 
     commit()
 

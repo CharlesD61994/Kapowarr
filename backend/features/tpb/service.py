@@ -8,7 +8,7 @@ from typing import List, Optional
 
 from backend.features.tpb.books import (Conflict, Definition, positive, read_books,
                                         save_book)
-from backend.features.tpb.library import extra_requirements, reference_cv, resolve, series_key
+from backend.features.tpb.library import extra_requirements, reference_cv, resolve, series_key, record_release_dates
 from backend.features.tpb.storage import builds, jobs
 
 
@@ -95,7 +95,7 @@ def manual_book(db: Cursor, volume_id: int, data: dict, *, preview: bool,
                 info = db.execute('SELECT position,metadata FROM tpb_details WHERE book_id=?', (book_id,)).fetchone()
                 metadata = json.loads(info[1]) if info else {}
                 if 'extra_choices' in data:
-                    required = extra_requirements(db, metadata)
+                    required = extra_requirements(db, dict(metadata, series_cv=book.series_cv))
                     choices = data['extra_choices']
                     chosen = [cv for cv in choices if cv is not None] if isinstance(choices, list) else []
                     if (not required or not isinstance(choices, list) or len(choices) != len(required)
@@ -128,7 +128,7 @@ def manual_book(db: Cursor, volume_id: int, data: dict, *, preview: bool,
 
 
 
-def resolve_extra(db, volume_id, book_id, data):
+def resolve_extra(db, volume_id, book_id, data, *, automatic=False):
     """Register an exact TPB dependency without monitoring a complete run.
 
     A user must explicitly choose when the catalog has ambiguous editions or
@@ -150,11 +150,16 @@ def resolve_extra(db, volume_id, book_id, data):
     selected = data.get('series_cv')
     if selected is not None:
         positive(selected)
-    if req['item'] and selected is None:
+    parent = db.execute('SELECT comicvine_id,title,year FROM volumes WHERE id=?', (volume_id,)).fetchone()
+    parent_run = (series_key(parent[1]) == series_key(req['series_name']) and
+                  (req['year'] is None or req['year'] == parent[2]))
+    if automatic and req['year'] is None and not parent_run:
+        return {'pending': True, 'message': 'Confirm the series year to enable automatic monitoring.'}
+    if req['item'] and selected is None and (not parent_run or req['item']['volume_id'] == volume_id):
         return {'item': req['item']}
     def choice(cv, name, year):
         return dict(series_cv=cv, series_name=name, year=year)
-    def finish(item, year):
+    def canonicalize(series_name, year):
         # An explicitly selected different run becomes the canonical pending
         # reference. Do not remove it or change the confirmed reading order.
         if req['year'] != year and selected is not None:
@@ -163,7 +168,7 @@ def resolve_extra(db, volume_id, book_id, data):
                 raise Conflict('Extra issues changed. Refresh the TPB.')
             raw = row[0]
             info = json.loads(raw)
-            canonical = f"{item['series_name']}" + (f" ({year})" if year else "") + f" #{req['number']}"
+            canonical = series_name + (f" ({year})" if year else "") + f" #{req['number']}"
             labels = [x.strip() for x in info.get('missing_extras', '').split(';') if x.strip()]
             if req['label'] not in labels:
                 raise Conflict('Extra issues changed. Refresh the TPB.')
@@ -172,6 +177,8 @@ def resolve_extra(db, volume_id, book_id, data):
                        (json.dumps(info), book_id, raw))
             if db.rowcount != 1:
                 raise Conflict('Extra issues changed. Refresh the TPB.')
+    def finish(item, year):
+        canonicalize(item['series_name'], year)
         return {'item': item}
     local = []
     for item in req['matches']:
@@ -181,14 +188,24 @@ def resolve_extra(db, volume_id, book_id, data):
             return finish(item, item['year'])
     # Match the actual native metadata, never a similarly named unrelated run.
     # A local alternative is useful even if the remote provider is unavailable.
-    parent = db.execute('SELECT comicvine_id,title,year FROM volumes WHERE id=?', (volume_id,)).fetchone()
-    parent_run = (series_key(parent[1]) == series_key(req['series_name']) and
-                  (req['year'] is None or req['year'] == parent[2]))
-    if local and selected is None and not parent_run:
+    if local and selected is None and not parent_run and not automatic:
         return {'choices': [choice(cv, item['series_name'], item['year']) for cv, item in local]}
     cv_api = ComicVine()
     if parent_run and selected is None:
         candidates = [dict(comicvine_id=parent[0], title=parent[1], year=parent[2])]
+    elif automatic:
+        # Prefer the already-known exact run, even if it has no issues yet.
+        candidates = [dict(comicvine_id=cv,title=title,year=year)
+                      for cv,title,year in db.execute(
+                          "SELECT comicvine_id,title,year FROM volumes WHERE year=? "
+                          "AND COALESCE(special_version,'') NOT IN ('tpb','hard-cover','omnibus')",
+                          (req['year'],)).fetchall()
+                      if series_key(title) == series_key(req['series_name'])]
+        if not candidates:
+            # Exact year only; even a unique older annual is not a substitute.
+            candidates = [v for v in run(cv_api.search_volumes(req['series_name']))
+                          if series_key(v['title']) == series_key(req['series_name'])
+                          and v['year'] == req['year'] and not v.get('translated')]
     else:
         candidates = [v for v in run(cv_api.search_volumes(req['series_name']))
                       if series_key(v['title']) == series_key(req['series_name']) and not v.get('translated')]
@@ -206,11 +223,13 @@ def resolve_extra(db, volume_id, book_id, data):
             raise ValueError('Selected series is not an exact title match')
     cv = candidate['comicvine_id']
     metadata = run(cv_api.fetch_volume(cv))
-    if series_key(metadata['title']) != series_key(req['series_name']) or metadata['comicvine_id'] != cv:
+    if series_key(metadata['title']) != series_key(req['series_name']) or metadata['comicvine_id'] != cv or (automatic and req['year'] is not None and metadata['year'] != req['year']):
         raise ValueError('Catalog returned a different series')
     matching = [i for i in metadata['issues'] or [] if str(i['issue_number']) == req['number']]
     if len(matching) != 1:
-        if parent_run or selected is not None:
+        if selected is not None:
+            canonicalize(metadata['title'], metadata['year'])
+        if automatic or parent_run or selected is not None:
             return {'pending': True, 'message': 'Issue not listed for this run yet. Kept as a required issue.'}
         others = [v for v in candidates if v['comicvine_id'] != cv]
         if selected is None and others:
@@ -219,8 +238,8 @@ def resolve_extra(db, volume_id, book_id, data):
     issue = matching[0]
     # Native Kapowarr assumes an older single-issue run is a TPB. A clearly
     # named special/annual is a standalone issue, not a collected edition.
-    special = (SpecialVersion.ONE_SHOT if re.search(r'\bspecial$', metadata['title'], re.I)
-               else SpecialVersion.NORMAL if re.search(r'\bannual$', metadata['title'], re.I)
+    special = (SpecialVersion.ONE_SHOT if re.search(r'\bspecial(?:\s+\(?\d{4}\)?)?$', metadata['title'], re.I)
+               else SpecialVersion.NORMAL if re.search(r'\bannual(?:\s+\(?\d{4}\)?)?$', metadata['title'], re.I)
                else None)
     if re.search(r'\b(?:omnibus|hardcover|hard.cover|trade paperback|vol(?:ume)?\.?\s+\d+)\b',
                  metadata['title'], re.I):
@@ -245,6 +264,7 @@ def resolve_extra(db, volume_id, book_id, data):
         except VolumeAlreadyAdded:
             # Another request added the same run. Repeat safely.
             raise Conflict('Series already added. Tap search again to resolve the issue.')
+    record_release_dates(db, [issue])
     item = resolve(db, [issue['comicvine_id']])[issue['comicvine_id']]
     if item['issue_id'] is None or item['volume_id'] != target or item.get('kind') in ('tpb','hard-cover','omnibus'):
         raise Conflict('Could not resolve the individual issue in the selected series')

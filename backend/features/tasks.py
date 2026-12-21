@@ -35,6 +35,7 @@ TASK_INTERVALS = {
     #   but per se after each other, put them in that order in the dict.
     'wednesday_refresh': '0 0,3,6,9,12,15,18,21 * * 3',
     'komga_sync': '*/5 * * * *',
+    'tpb_watch': '15,45 * * * *',
     'update_all': '0 * * * *', # every hour at minute 0
     'backup_db': '0 0 * * 1', # every Monday at 00:00
     'rss_sync': '0,30 * * * *' # every half hour
@@ -230,6 +231,9 @@ class TaskHandler(metaclass=Singleton):
                                and datetime.now(ZoneInfo('America/Toronto')).weekday() == 2)
                 elif identifier == 'komga_sync':
                     enabled = komga.has_pending(cursor) and identifier not in actions
+                elif identifier == 'tpb_watch':
+                    from backend.features.tpb import watch
+                    enabled = watch.has_pending(cursor) and identifier not in actions
                 elif TaskClass is UpdateAll:
                     enabled = 'wednesday_refresh' not in actions
                 if enabled:
@@ -880,6 +884,21 @@ class KomgaSync(Task):
         self.message = 'Synchronizing comics library with Komga'
         WebSocket().emit(TaskStatusEvent(self.message))
         komga.sync(db)
+
+
+@TaskHandler.register_task('tpb_watch')
+class TPBWatch(DownloadTask):
+    stop = False
+    message = ''
+    display_title = 'Monitor required TPB issues'
+    volume_id = None
+    issue_id = None
+
+    def run(self):
+        from backend.features.tpb import watch
+        self.message = 'Checking required TPB issues'
+        WebSocket().emit(TaskStatusEvent(self.message))
+        return watch.run(get_db(), search=auto_search, stopping=lambda: self.stop)
 
 
 # region System tasks

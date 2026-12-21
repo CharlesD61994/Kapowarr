@@ -81,17 +81,17 @@ function setupTPBs(parent, apiKey, initialShelf) {
 	// Keep all paths tied to the native issue identity, including crossover volumes.
 	function searchables(book) {
 		return book.confidence === 'estimated' ? [] : displayIssues(book).filter(item =>
-			!item.owned && item.issue_id && item.volume_id && item.acquisition === 'none');
+			!item.owned && !item.upcoming && item.issue_id && item.volume_id && item.acquisition === 'none');
 	}
 
 
     function displayIssues(book) {
-        const items = [...book.issues];
+        const items = book.issues.map(i => ({...i, tpbWatched: i.volume_id !== parent.id}));
         for (const r of book.extra_requirements || []) {
             if (r.item && items.some(i => i.comicvine_id === r.item.comicvine_id)) continue;
-            items.push(r.item ? {...r.item, extra: true} : {extra: true, extraLabel: r.label,
+            items.push(r.item ? {...r.item, extra: true, tpbWatched: r.watchable} : {extra: true, extraLabel: r.label,
                 owned: false, file_ids: [], shared_file_ids: [], verified_tpb_ids: [],
-                series_name: r.series_name, number: r.number, year: r.year, matches: r.matches});
+                series_name: r.series_name, number: r.number, year: r.year, matches: r.matches, tpbWatched: r.watchable});
         }
         return items;
     }
@@ -101,6 +101,7 @@ function setupTPBs(parent, apiKey, initialShelf) {
             seriesCv ? {label: extraLabel, series_cv: seriesCv} : {label: extraLabel});
         const {result} = await response.json();
         if (result.pending) {
+            await shelf();
             message.textContent = result.message || 'Not released / not yet listed. Kept as a required issue.';
             return;
         }
@@ -119,7 +120,9 @@ function setupTPBs(parent, apiKey, initialShelf) {
         await shelf();
         message.textContent = item.owned ? 'Issue already owned · confirm the extra issues and reading order.' :
             'Issue found in ' + label(item) + ' · confirm the extra issues and reading order.';
-        if (!item.owned && item.acquisition === 'none') {
+        if (item.upcoming && !item.owned) {
+            message.textContent = 'Upcoming · ' + (item.release_date || '') + ' · monitored by TPB';
+        } else if (!item.owned && item.acquisition === 'none') {
             const queued = await queueSearch(item);
             await shelf();
             message.textContent = (queued ? 'Issue search queued' : 'Issue search already in progress') +
@@ -132,7 +135,7 @@ function setupTPBs(parent, apiKey, initialShelf) {
 
     async function queueSearch(item) {
         const key = searchKey(item);
-        if (isSearching(item) || item.owned || item.acquisition !== 'none') return false;
+        if (isSearching(item) || item.owned || item.upcoming || item.acquisition !== 'none') return false;
         await sendAPI('POST', '/system/tasks', apiKey, {}, {
             cmd: 'auto_search_issue', volume_id: item.volume_id, issue_id: item.issue_id,
             explicit: true
@@ -406,12 +409,15 @@ function setupTPBs(parent, apiKey, initialShelf) {
 			for (const item of members) {
 				const line = node('li', '');
 				const description = node('div', '');
-				const source = item.extraLabel ? (item.matches?.length ? 'Select the exact series run / may be upcoming' : 'Not released or not yet listed in library') : item.file_ids.length ? 'Owned' : item.verified_tpb_ids.length ? 'Owned in verified TPB' :
-					item.shared_file_ids.length ? 'Owned · shared file' : !item.issue_id ? 'Outside library' :
+				const source = item.extraLabel ? (item.tpbWatched ? 'Monitoring · waiting for ComicVine' : 'Confirm the series year to monitor') : item.file_ids.length ? 'Owned' : item.verified_tpb_ids.length ? 'Owned in verified TPB' :
+					item.shared_file_ids.length ? 'Owned · shared file' : item.upcoming ? 'Upcoming' : !item.issue_id ? 'Outside library' :
 					item.acquisition === 'queued' ? 'In queue' : isSearching(item) ? 'Searching…' :
-					!item.monitored || !item.series_monitored ? 'Missing · Unmonitored' : 'Missing';
+					item.tpbWatched ? 'Missing · monitored by TPB' : !item.monitored || !item.series_monitored ? 'Missing · Unmonitored' : 'Missing';
 				const check = checks.get(item.comicvine_id);
-				description.append(node('span', item.extraLabel || label(item)), node('small', source + (item.extra && !item.extraLabel ? ' · Confirm reading order' : '') + (check ? ' · ' + check.reason : '')));
+				description.append(node('span', item.extraLabel || label(item)));
+                if (item.title) description.append(node('small', item.title));
+                if (item.release_date) description.append(node('small', (item.release_date_kind === 'store' ? 'Release: ' : 'Catalog date: ') + item.release_date));
+                description.append(node('small', source + (item.upcoming && item.tpbWatched ? ' · monitored by TPB' : '') + (item.extra && !item.extraLabel ? ' · Confirm reading order' : '') + (check ? ' · ' + check.reason : '')));
 				line.append(description);
                 if (!preview && item.extraLabel && item.number)
                     line.append(titleIcon(button('', () => run(() => findExtra(book, item.extraLabel))),
@@ -433,10 +439,10 @@ function setupTPBs(parent, apiKey, initialShelf) {
                         }
                     })),
                         searching ? 'loading.svg' : 'search.svg', 'Search ' + label(item));
-                    control.disabled = searching || item.acquisition !== 'none';
+                    control.disabled = searching || item.upcoming || item.acquisition !== 'none';
                     if (searching) control.querySelector('img').classList.add('spinning');
                     line.append(control);
-                    if (typeof showManualSearch === 'function' && item.acquisition === 'none') {
+                    if (typeof showManualSearch === 'function' && !item.upcoming && item.acquisition === 'none') {
                         const manual = cardMenu({title: label(item)}, [
                             button('Manual search ' + label(item), () => showManualSearch(apiKey, item.issue_id, item.volume_id))
                         ]);

@@ -102,6 +102,16 @@ CREATE TABLE IF NOT EXISTS tpb_parts (
     FOREIGN KEY(book_id, revision) REFERENCES tpb_builds(book_id, revision)
 );
 CREATE INDEX IF NOT EXISTS tpb_parts_issue ON tpb_parts(issue_cv);
+CREATE TABLE IF NOT EXISTS tpb_release_dates (
+    issue_cv INTEGER PRIMARY KEY REFERENCES issues(comicvine_id) ON DELETE CASCADE,
+    store_date TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS tpb_watch_checks (
+    book_id INTEGER NOT NULL REFERENCES tpb_books(id) ON DELETE CASCADE,
+    reference TEXT NOT NULL,
+    checked INTEGER NOT NULL,
+    PRIMARY KEY(book_id, reference)
+);
 CREATE TABLE IF NOT EXISTS tpb_issue_placement (
     series_cv INTEGER NOT NULL,
     issue_cv INTEGER NOT NULL,

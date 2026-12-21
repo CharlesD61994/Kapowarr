@@ -7,6 +7,8 @@ See docs/tpb/PORTING_MAP.md. Never dispatch work or change monitoring here.
 import os
 import re
 from collections import defaultdict
+from datetime import date, datetime
+from zoneinfo import ZoneInfo
 from pathlib import Path
 from sqlite3 import Cursor
 from typing import Dict, Iterable, Optional
@@ -98,6 +100,34 @@ def _coverage(entries: list, number: float) -> str:
     return state
 
 
+def record_release_dates(db, issues):
+    """Retain ComicVine store dates separately from the user's native date preference."""
+    # Older native migrations may refresh metadata before TPB schema setup.
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='tpb_release_dates'").fetchone():
+        return
+    dated, undated = [], []
+    for issue in issues:
+        if 'store_date' not in issue:
+            continue
+        cv, day = issue['comicvine_id'], issue.get('store_date')
+        try:
+            date.fromisoformat(day)
+        except (TypeError, ValueError):
+            undated.append((cv,))
+        else:
+            dated.append((cv,day))
+    db.executemany('DELETE FROM tpb_release_dates WHERE issue_cv=?',undated)
+    db.executemany("""INSERT INTO tpb_release_dates VALUES (?,?)
+        ON CONFLICT(issue_cv) DO UPDATE SET store_date=excluded.store_date""",dated)
+
+def upcoming(release_date, today=None):
+    """A known future release must not trigger a search before its date."""
+    try:
+        return date.fromisoformat(release_date) > (today or datetime.now(ZoneInfo('America/Toronto')).date())
+    except (TypeError, ValueError):
+        return False
+
+
 def resolve(db: Cursor, ids: Iterable[int]) -> Dict[int, dict]:
     """Batch by unique issue CV, without filtering on parent or monitoring."""
     ids = list(dict.fromkeys(ids))
@@ -113,7 +143,7 @@ def resolve(db: Cursor, ids: Iterable[int]) -> Dict[int, dict]:
         placeholders = ','.join('?' for _ in batch)
         rows = db.execute(f"""
             SELECT i.comicvine_id, i.id AS issue_id, i.volume_id, i.issue_number,
-                   i.calculated_issue_number, i.monitored, v.title, v.year,
+                   i.calculated_issue_number, i.monitored, i.title AS issue_title, COALESCE(d.store_date,i.date) AS release_date, d.store_date, v.title, v.year,
                    v.special_version, v.monitored AS series_monitored,
                    r.folder, f.filepath, f.id AS file_id,
                    EXISTS(SELECT 1 FROM issues_files other
@@ -121,6 +151,7 @@ def resolve(db: Cursor, ids: Iterable[int]) -> Dict[int, dict]:
                    AS shared
             FROM issues i JOIN volumes v ON v.id = i.volume_id
             JOIN root_folders r ON r.id = v.root_folder
+            LEFT JOIN tpb_release_dates d ON d.issue_cv=i.comicvine_id
             LEFT JOIN issues_files link ON link.issue_id = i.id
             LEFT JOIN files f ON f.id = link.file_id
             WHERE i.comicvine_id IN ({placeholders})
@@ -133,6 +164,8 @@ def resolve(db: Cursor, ids: Iterable[int]) -> Dict[int, dict]:
                     comicvine_id=cv, issue_id=row['issue_id'],
                     volume_id=row['volume_id'], series_name=row['title'],
                     year=row['year'], number=row['issue_number'],
+                    title=row['issue_title'], release_date=row['release_date'],
+                    release_date_kind='store' if row['store_date'] else 'catalog', upcoming=upcoming(row['release_date']),
                     kind=issue_kind(row['title'], row['issue_number'],
                                     row['special_version']),
                     monitored=bool(row['monitored']),
@@ -173,6 +206,8 @@ def extra_requirements(db, metadata):
     if not isinstance(raw, str):
         return []
     requirements = []
+    parent = db.execute("SELECT title,year,comicvine_id FROM volumes WHERE comicvine_id=?",
+                        (metadata.get('series_cv'),)).fetchone()
     for label in dict.fromkeys(x.strip() for x in raw.split(';') if x.strip()):
         m = re.fullmatch(r'(.+?)\s*#\s*(\d{1,6})', label)
         options = []
@@ -184,8 +219,12 @@ def extra_requirements(db, metadata):
             run = re.fullmatch(r'(.+?)\s*\((\d{4})\)', name)
             if run:
                 name, year = run[1], int(run[2])
+            same_parent = bool(parent and series_key(name) == series_key(parent[0]) and
+                               (year is None or year == parent[1]))
+            if same_parent:
+                year = parent[1]
             rows = db.execute("""
-                SELECT i.comicvine_id, v.title, v.year, i.issue_number, v.special_version
+                SELECT i.comicvine_id, v.title, v.year, i.issue_number, v.special_version, v.comicvine_id
                 FROM volumes v JOIN issues i ON i.volume_id=v.id
                 WHERE i.issue_number=? COLLATE NOCASE
             """, (number,)).fetchall()
@@ -193,15 +232,15 @@ def extra_requirements(db, metadata):
             if len(rows) <= 100:
                 options = [dict(comicvine_id=cv, series_name=title, year=run_year,
                                 number=num, exact_year=year is None or year == run_year)
-                           for cv, title, run_year, num, special in rows
-                           if issue_kind(title, num, special) not in ('tpb','hard-cover','omnibus')]
+                           for cv, title, run_year, num, special, series_cv in rows
+                           if (not same_parent or series_cv == parent[2]) and issue_kind(title, num, special) not in ('tpb','hard-cover','omnibus')]
         exact = [o for o in options if o['exact_year']]
         # The current series can have an older homonym with the same number.
         # New ISBN drafts store the target run year; keep a missing issue pending.
         # Catalog evidence without a run year is not enough to resolve an annual.
         confirmed_year = year is not None or 'Catalog lists:' not in (metadata.get('evidence') or '')
         requirements.append(dict(label=label, series_name=name, year=year, number=number, pending=not exact,
-                                 matches=options, selected_cv=exact[0]['comicvine_id'] if len(exact) == 1 and confirmed_year else None))
+                                 watchable=bool(year), matches=options, selected_cv=exact[0]['comicvine_id'] if len(exact) == 1 and confirmed_year else None))
     items = resolve(db, (o['comicvine_id'] for r in requirements for o in r['matches']))
     for requirement in requirements:
         requirement['matches'] = [dict(items[o['comicvine_id']], exact_year=o['exact_year'])
