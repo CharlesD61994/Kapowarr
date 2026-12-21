@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from abc import abstractmethod
 from time import sleep, time
-from datetime import datetime
+from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 from cron_converter import Cron
 from typing import TYPE_CHECKING, Any, Dict, List, Tuple, Type, TypeVar, Union
@@ -44,7 +44,11 @@ TASK_INTERVALS = {
 
 def schedule_next(identifier, schedule, now=None):
     if identifier in ('wednesday_refresh', 'tpb_watch'):
-        return round(Cron(schedule).schedule(now or datetime.now(ZoneInfo('America/Toronto'))).next().timestamp())
+        current = now or datetime.now(ZoneInfo('America/Toronto'))
+        # cron-converter's first occurrence may include its starting minute.
+        # Interval tasks must advance strictly past the minute being processed.
+        start = current.replace(second=0, microsecond=0) + timedelta(minutes=1)
+        return round(Cron(schedule).schedule(start).next().timestamp())
     return get_schedules_next_run(schedule)
 
 
