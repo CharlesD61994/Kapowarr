@@ -1048,8 +1048,12 @@ function setupTPBs(parent, apiKey, initialShelf) {
 					const select = node('select', '');
 					select.add(new Option('Keep pending / not released', ''));
 					for (const item of ref.matches) select.add(new Option(label(item) + (item.owned === true ? ' · Owned' : item.owned === false ? ' · Missing' : ''), item.comicvine_id));
-					if (ref.matches.length === 1 && (ref.matches[0].parent || ref.year))
+                    if (ref.current_run_year && ref.year !== ref.current_run_year) {
+                        select.add(new Option('Keep pending in this series (' + ref.current_run_year + ')', 'parent-pending'));
+                        select.value = 'parent-pending';
+                    } else if (ref.matches.length === 1 && (ref.matches[0].parent || ref.year)) {
                         select.value = ref.matches[0].comicvine_id;
+                    }
 					labelNode.append(select);
 					box.append(labelNode);
                     if (!ref.matches.length) {
