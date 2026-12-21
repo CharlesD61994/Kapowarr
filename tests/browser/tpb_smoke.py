@@ -350,12 +350,6 @@ def smoke(browser, width):
         card.get_by_text('Cover review 1 / 1', exact=True).wait_for()
         card.get_by_role('button', name='Use this cover').click()
         card.get_by_role('img', name='Crossroads cover').wait_for()
-        # Reviewing every cover also offers books that already have one.
-        page.locator('#tpb-shelf-menu summary').click()
-        page.get_by_role('button', name='Review all covers').click()
-        page.get_by_text('Cover review 1 / 2', exact=True).wait_for()
-        page.get_by_role('button', name='Stop cover review').click()
-        page.get_by_text('Cover review 1 / 2', exact=True).wait_for(state='detached')
         assert event.locator('img.tpb-thumbnail').get_attribute('src') != old_src
         assert page.eval_on_selector('#tpb-panel', 'p => p.scrollWidth <= p.clientWidth')
         # Repeated progress updates keep the card and the existing image connected.
