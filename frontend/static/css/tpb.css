@@ -422,11 +422,13 @@
         min-height: 100vh;
         min-height: 100svh;
         overflow: visible;
+        /* Reserve the exact header height including the iOS status area.
+           Fixed positioning avoids sticky failures when Safari changes its chrome. */
+        padding-top: var(--header-height);
     }
     :root.volume-page body > header {
-        flex: 0 0 var(--header-height);
-        position: sticky;
-        top: 0;
+        position: fixed;
+        inset: 0 0 auto;
         z-index: 10;
     }
     body:has(#volume-content) > .nav-main {
