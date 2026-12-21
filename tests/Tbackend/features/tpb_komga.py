@@ -58,6 +58,13 @@ class KomgaTests(LibraryFixture):
             self.assertNotIn('test-key', str(logs.output))
             self.assertTrue(komga.has_pending(self.db))
 
+    def test_new_issue_scan_queues_only_series_with_published_tpb(self):
+        self.db.execute('DELETE FROM tpb_komga_pending')
+        self.db.execute("INSERT INTO tpb_publications(book_id,path,sha,stamp) VALUES(1,'test','test','[]')")
+        komga.mark_new_issue_files(self.db, 1)
+        komga.mark_new_issue_files(self.db, 3)
+        self.assertEqual([r[0] for r in self.db.execute('SELECT volume_id FROM tpb_komga_pending')], [1])
+
     def test_weekly_schedule_quebec(self):
         tz = ZoneInfo('America/Toronto')
         schedule = '0 0,3,6,9,12,15,18,21 * * 3'

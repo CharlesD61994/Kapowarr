@@ -318,6 +318,10 @@ def scan_files(
     if del_unmatched_files:
         FilesDB.delete_unmatched_files()
 
+    if add_bindings:
+        from backend.features.tpb.komga import mark_new_issue_files
+        mark_new_issue_files(cursor, volume_id)
+
     commit()
 
     if update_websocket:

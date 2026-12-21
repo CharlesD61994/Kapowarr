@@ -226,7 +226,8 @@ class TaskHandler(metaclass=Singleton):
                 actions = {t['task'].action for t in self.queue}
                 enabled = True
                 if identifier == 'wednesday_refresh':
-                    enabled = Settings().sv.wednesday_refresh and identifier not in actions
+                    enabled = (Settings().sv.wednesday_refresh and identifier not in actions
+                               and datetime.now(ZoneInfo('America/Toronto')).weekday() == 2)
                 elif identifier == 'komga_sync':
                     enabled = komga.has_pending(cursor) and identifier not in actions
                 elif TaskClass is UpdateAll:
@@ -861,7 +862,7 @@ class WednesdayRefresh(UpdateAll):
 
 
 @TaskHandler.register_task('komga_sync')
-class KomgaSync(LibraryTask):
+class KomgaSync(Task):
     stop = False
     message = ''
     display_title = 'Synchronize Komga'

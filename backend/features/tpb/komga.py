@@ -41,6 +41,19 @@ def mark_changed(db, book_id):
     db.connection.commit()
 
 
+def mark_new_issue_files(db, volume_id):
+    """Queue reconciliation when a later issue is imported into a collected series."""
+    if not config(db):
+        return
+    db.execute("""INSERT INTO tpb_komga_pending(volume_id,generation,last_scan,last_error)
+        SELECT v.id,1,0,'' FROM volumes v WHERE v.id=? AND EXISTS (
+            SELECT 1 FROM tpb_books b JOIN tpb_publications p ON p.book_id=b.id
+            WHERE p.active=1 AND b.series_cv=v.comicvine_id)
+        ON CONFLICT(volume_id) DO UPDATE SET generation=generation+1,last_scan=0,last_error=''""",
+               (volume_id,))
+    # The native scan commits this with its file bindings.
+
+
 def seed(db):
     for (book_id,) in db.execute('SELECT book_id FROM tpb_publications WHERE active=1').fetchall():
         mark_changed(db, book_id)
