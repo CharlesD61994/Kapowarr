@@ -636,6 +636,30 @@ body:has(.loading-container > main.hidden) .volume-header-actions {
     background: var(--hover-color);
 }
 @media (max-width: 720px) {
+    /* Match the library's compact mobile header and native navigation sizes. */
+    :root.volume-page {
+        --header-row-height: 65px;
+    }
+    :root.volume-page body > header {
+        gap: .75rem;
+        padding-top: calc(.5rem + env(safe-area-inset-top, 0px));
+    }
+    .volume-page .menu-title-container {
+        gap: .5rem;
+    }
+    .volume-page #toggle-nav {
+        width: 2rem;
+        height: 44px;
+    }
+    .volume-page #toggle-nav img {
+        width: 100%;
+        transform: scale(.6);
+    }
+    .volume-page .menu-title-container > a {
+        display: block;
+        width: 3rem;
+        height: auto;
+    }
     .volume-header-actions {
         flex: 1 1 0;
     }
@@ -647,12 +671,22 @@ body:has(.loading-container > main.hidden) .volume-header-actions {
     .volume-header-actions > button,
     .volume-more-menu > summary {
         width: 100%;
-        font-size: clamp(.65rem, 3vw, .75rem);
-        padding-inline: 0;
+        font-size: .65rem;
+        gap: .125rem;
+        min-height: 44px;
+        padding: 0;
     }
     .volume-header-actions > button > img {
-        width: 25px;
-        height: 25px;
+        width: 20px;
+        height: 20px;
+    }
+    .volume-more-icon {
+        height: 20px;
+        gap: 4px;
+    }
+    .volume-more-icon > i {
+        width: 4px;
+        height: 4px;
     }
     .volume-header-actions > button p {
         max-width: 62px;

@@ -164,6 +164,23 @@ def smoke(browser, width):
         ]:
             expect(header.locator('#' + button_id)).to_be_visible()
             expect(header.locator('#' + button_id)).to_have_text(label)
+        if width <= 720:
+            # Measure the rendered navigation glyph and logo, not just the button boxes.
+            series_header_metrics = header.evaluate("""el => {
+                const rect = selector => el.querySelector(selector).getBoundingClientRect()
+                return {
+                    height: el.getBoundingClientRect().height,
+                    nav_icon: rect('#toggle-nav img').width,
+                    logo: rect('.menu-title-container > a img').width,
+                }
+            }""")
+            assert series_header_metrics['height'] == 65
+            for button_id in ('refresh-button', 'autosearch-button', 'manualsearch-button'):
+                button = header.locator('#' + button_id)
+                assert button.bounding_box()['height'] >= 44
+                assert button.locator('img').bounding_box()['width'] == 20
+                assert button.evaluate('el => el.scrollWidth <= el.clientWidth')
+            assert header.locator('#volume-more-menu summary').bounding_box()['height'] >= 44
         more = header.locator('#volume-more-menu summary')
         more.click()
         menu = header.locator('.volume-more-content')
@@ -510,6 +527,14 @@ def smoke(browser, width):
         assert page.locator('html').evaluate("el => el.classList.contains('edge-header-page')")
         assert page.locator('header').evaluate("el => getComputedStyle(el).backgroundColor") == 'rgb(235, 199, 0)'
         assert page.locator('header').evaluate('el => el.scrollWidth <= el.clientWidth')
+        if width <= 720:
+            library_header = page.locator('header')
+            assert library_header.evaluate("el => getComputedStyle(el).position") == 'fixed'
+            assert library_header.bounding_box()['y'] == 0
+            assert library_header.bounding_box()['height'] == series_header_metrics['height']
+            assert abs(library_header.locator('#toggle-nav img').bounding_box()['width'] - series_header_metrics['nav_icon']) < 1
+            assert abs(library_header.locator('.menu-title-container > a img').bounding_box()['width'] - series_header_metrics['logo']) < 1
+            assert abs(page.locator('main .tool-bar-container').bounding_box()['y'] - library_header.bounding_box()['height']) < 2
         print('Passed', width)
         page.close()
 

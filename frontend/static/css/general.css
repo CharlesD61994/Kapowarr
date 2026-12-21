@@ -538,3 +538,23 @@ main > *:not(.tool-bar-container) {
     padding-left: max(.5rem, env(safe-area-inset-left, 0px));
     padding-right: max(.5rem, env(safe-area-inset-right, 0px));
 }
+
+/* Like the series screen, anchor the library's actual yellow surface to the
+   top edge on mobile Safari, while retaining its independently scrolling shelf. */
+@media (max-width: 720px) {
+    :root.library-page body {
+        padding-top: var(--header-height);
+    }
+    :root.library-page body > header {
+        position: fixed;
+        inset: 0 0 auto;
+        z-index: 3;
+    }
+    :root.library-page body > .nav-main {
+        min-height: 0;
+        background-color: var(--background-color);
+    }
+    :root.library-page body > .window[show-window] {
+        z-index: 4;
+    }
+}
