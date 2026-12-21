@@ -375,7 +375,8 @@ function setupTheme() {
 	}
 
 	const root = document.querySelector(":root")
-	root.classList.remove(...root.classList.values())
+	// Only change the theme; preserve page-specific layout classes.
+	root.classList.remove("dark-mode")
 	if (className)
 		document.querySelector(":root").classList.add(className)
 
