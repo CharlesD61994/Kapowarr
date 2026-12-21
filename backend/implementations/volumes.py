@@ -26,7 +26,7 @@ from backend.base.definitions import (BaseEnum, Constants, FileData,
                                       GeneralFileData, IssueData,
                                       LibraryFilter, LibrarySorting,
                                       MonitorScheme, SpecialVersion,
-                                      VolumeData)
+                                      VolumeData, VolumeMetadata)
 from backend.base.files import (change_basefolder, create_folder,
                                 delete_empty_child_folders,
                                 delete_empty_parent_folders,
@@ -1081,7 +1081,9 @@ class Library:
         monitor_new_issues: bool = True,
         volume_folder: Union[str, None] = None,
         special_version: Union[SpecialVersion, None] = None,
-        auto_search: bool = False
+        auto_search: bool = False,
+        *, metadata: Union[VolumeMetadata, None] = None,
+        reference_only: bool = False
     ) -> int:
         """Add a volume to the library.
 
@@ -1145,7 +1147,9 @@ class Library:
         # Raises RootFolderNotFound when ID is invalid
         root_folder = RootFolders().get_one(root_folder_id)
 
-        vd = run(ComicVine().fetch_volume(comicvine_id))
+        vd = metadata if metadata is not None else run(ComicVine().fetch_volume(comicvine_id))
+        if vd["comicvine_id"] != comicvine_id:
+            raise ValueError("Volume metadata does not match the requested series")
 
         cursor = get_db()
         with cursor:
@@ -1231,7 +1235,7 @@ class Library:
                         "title": i["title"],
                         "date": i["date"],
                         "description": i["description"],
-                        "monitored": True
+                        "monitored": not reference_only
                     }
                     for i in vd["issues"] or []
                 )
@@ -1250,13 +1254,17 @@ class Library:
             )
             volume.update({'folder': folder})
 
-            if Settings().sv.create_empty_volume_folders:
+            if reference_only:
+                # A TPB dependency must not rename or convert existing files.
+                scan_files(volume_id, del_unmatched_files=False)
+            elif Settings().sv.create_empty_volume_folders:
                 create_folder(folder)
                 scan_files(volume_id)
 
             volume.apply_monitor_scheme(monitor_scheme)
 
-            mass_process_files(volume_id)
+            if not reference_only:
+                mass_process_files(volume_id)
 
         if auto_search:
             from backend.features.tasks import AutoSearchVolume, TaskHandler
@@ -1670,3 +1678,4 @@ def delete_issue_file(file_id: int) -> None:
     FilesDB.delete_file(file_id)
 
     return
+

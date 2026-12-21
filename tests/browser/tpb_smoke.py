@@ -278,7 +278,7 @@ def smoke(browser, width):
         endpoint = '/api/volumes/1/tpbs/boundaries?api_key=' + key
         data = client.get(endpoint).json['result']
         data['books'].append(dict(title='Imported extra issues', issue_range=[2,2],
-                                  missing_extras=['Action Comics (2023) #1', 'Action Comics (2023) #2']))
+                                  missing_extras=['Action Comics (2023) #1', 'Action Comics (2022) #2']))
         token = client.post(endpoint, json=data).json['result']['token']
         response = client.put(endpoint, json={'map':data, 'token':token})
         assert response.status_code == 200, response.data
@@ -290,8 +290,11 @@ def smoke(browser, width):
         extra.get_by_role('button', name='Show issues in Imported extra issues').click()
         assert extra.locator('ol li').count() == 3
         assert 'Owned' in extra.locator('ol li').nth(1).inner_text()
-        extra.get_by_role('button', name='Manual search Action Comics (2023) #2').click()
+        page.once('dialog', lambda dialog: dialog.accept('1'))
+        extra.get_by_role('button', name='Find issue Action Comics (2022) #2').click()
         page.get_by_text('No matching results.', exact=True).wait_for()
+        assert '/volumes/1' in page.url
+        expect(extra.get_by_role('button', name='Manual search Action Comics (2023) #2')).to_be_visible()
         assert manual_searches[-1] == '/api/issues/4/manualsearch'
         page.keyboard.press('Escape')
         extra.get_by_role('button', name='Review extra issues').click()

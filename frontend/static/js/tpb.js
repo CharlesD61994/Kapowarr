@@ -84,12 +84,27 @@ function setupTPBs(parent, apiKey) {
         return items;
     }
 
-    function addSeriesLink() {
-        const link = node('a', 'Add series');
-        link.href = url_base + '/add';
-        link.target = '_blank';
-        link.rel = 'noopener';
-        return link;
+    async function findExtra(book, extraLabel, seriesCv) {
+        const response = await sendAPI('POST', base + '/' + book.id + '/resolve-extra', apiKey, {},
+            seriesCv ? {label: extraLabel, series_cv: seriesCv} : {label: extraLabel});
+        const {result} = await response.json();
+        if (result.choices) {
+            const choices = result.choices;
+            const names = choices.map((c, i) => (i + 1) + '. ' + c.series_name + ' (' + (c.year || 'unknown year') + ')');
+            const answer = window.prompt('Confirm the exact series run for ' + extraLabel + ':\n' + names.join('\n'), choices.length === 1 ? '1' : '');
+            if (answer === null) return;
+            const index = Number(answer) - 1;
+            if (!Number.isInteger(index) || !choices[index]) throw Error('Select a series from the list.');
+            return findExtra(book, extraLabel, choices[index].series_cv);
+        }
+        const item = result.item;
+        if (!item?.issue_id) throw Error('Issue could not be resolved.');
+        expanded.add(book.id);
+        await shelf();
+        message.textContent = item.owned ? 'Issue already owned · confirm the extra issues and reading order.' :
+            'Issue found in ' + label(item) + ' · confirm the extra issues and reading order.';
+        if (!item.owned && item.acquisition !== 'queued' && typeof showManualSearch === 'function')
+            showManualSearch(apiKey, item.issue_id, item.volume_id);
     }
 
 	async function searchMissing(book) {
@@ -358,8 +373,10 @@ function setupTPBs(parent, apiKey) {
 					!item.monitored || !item.series_monitored ? 'Missing · Unmonitored' : 'Missing';
 				const check = checks.get(item.comicvine_id);
 				description.append(node('span', item.extraLabel || label(item)), node('small', source + (item.extra && !item.extraLabel ? ' · Confirm reading order' : '') + (check ? ' · ' + check.reason : '')));
-                if (!preview && item.extraLabel && !item.matches?.length) description.append(addSeriesLink());
 				line.append(description);
+                if (!preview && item.extraLabel && item.number)
+                    line.append(titleIcon(button('', () => run(() => findExtra(book, item.extraLabel))),
+                        'search.svg', 'Find issue ' + item.extraLabel));
 				if (!preview && !item.owned && item.issue_id && item.volume_id && item.acquisition !== 'queued' && typeof showManualSearch === 'function')
 					line.append(titleIcon(button('', () => showManualSearch(apiKey, item.issue_id, item.volume_id)),
 						'search.svg', 'Manual search ' + label(item)));
@@ -567,7 +584,7 @@ function setupTPBs(parent, apiKey) {
                 const field = node('label', requirement.label);
                 field.append(select);
                 extraPanel.append(field);
-                if (!requirement.matches.length) extraPanel.append(addSeriesLink());
+                if (!requirement.matches.length) extraPanel.append(node('small', 'Use the search icon on the TPB card to add this issue’s series.'));
                 const initial = requirement.item;
                 if (initial && !selected.some(i => i.comicvine_id === initial.comicvine_id)) selected.push(initial);
                 select.onchange = () => {
@@ -578,7 +595,7 @@ function setupTPBs(parent, apiKey) {
                     renderOrder();
                 };
             }
-            extraPanel.append(node('p', 'If a series is missing, add it to the library, then reopen this editor. Remove any unwanted duplicate rows before saving.'));
+            extraPanel.append(node('p', 'If a series is missing, return to the TPB card and use its search icon. Remove any unwanted duplicate rows before saving.'));
         }
 		el('title').value = book?.title || '';
 		el('volume').value = book?.volume || '';

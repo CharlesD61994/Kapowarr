@@ -1,5 +1,6 @@
 """Discovery scenarios: no title-only matches, no writes to books, cross-series IDs."""
 from unittest.mock import patch
+import json
 from time import monotonic
 from urllib.parse import parse_qs, urlsplit
 
@@ -131,3 +132,26 @@ class DiscoveryTests(LibraryFixture):
         self.assertTrue(candidate['listing_only'])
         self.assertEqual(candidate['isbn'], ISBN)
         self.assertFalse(candidate['usable'])
+
+    def test_listings_never_queue_unrelated_isbns(self):
+        relevant = '9781779525048'
+        other = '9781506746586'
+        listing = (f'<a href="/book/?isbn={other}">Other comic book</a>'
+                   f'<a href="/book/?isbn={relevant}">Superman Vol. 2</a>').encode()
+        with patch.object(discovery, '_publisher_listing', return_value=URL), patch.object(catalog, 'read', return_value=listing):
+            self.assertEqual(discovery._hints('publisher:1', 'Superman', 2023, monotonic()+10), [relevant])
+        docs = json.dumps({'docs':[{'title':'Other comic book','isbn':[other]},
+                                    {'title':'Superman Vol. 2','isbn':[relevant]}]}).encode()
+        with patch.object(catalog, 'read', return_value=docs):
+            self.assertEqual(discovery._hints('open:1', 'Superman', 2023, monotonic()+10), [relevant])
+        with patch.object(catalog, 'read', return_value=listing.split(b'</a>')[0]+b'</a>'), patch.object(
+                discovery, '_publisher_listing', return_value=URL):
+            self.assertEqual(discovery._hints('publisher:1', 'Superman', 2023, monotonic()+10), [])
+
+    def test_discovery_targets_gaps_and_next_volume(self):
+        self.request('POST', '', dict(self.draft, volume=1, isbn=ISBN), 201)
+        with patch.object(discovery, '_hints', return_value=[]) as hints:
+            self.request('POST', '/discovery', {'action':'restart'})
+            for _ in range(4):
+                self.request('POST', '/discovery', {'action':'scan'})
+        self.assertIn('publisher-vol:2', [call.args[0] for call in hints.call_args_list])

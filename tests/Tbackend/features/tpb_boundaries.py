@@ -1,6 +1,8 @@
 """Ported range and concurrent preview scenarios from Pullbox and Tankarr."""
 
 import sqlite3
+from unittest.mock import AsyncMock, patch
+from backend.base.definitions import MonitorScheme, SpecialVersion
 
 from backend.features.tpb.boundaries import boundaries
 from Tbackend.features.tpb_library import LibraryFixture
@@ -145,3 +147,65 @@ class BoundariesTests(LibraryFixture):
         self.assertEqual(book['owned_count'], 2)
         self.assertEqual([i['comicvine_id'] for i in book['issues']], [502,501])
         self.assertEqual(book['edition'], 'paperback')
+
+    def test_loupe_reuses_owned_and_confirms_wrong_run(self):
+        self.apply([dict(title='Event', issue_range=[1,1], missing_extras=[
+            'Action Comics (2016) #1', 'Action Comics (2023) #1'])])
+        with patch('backend.implementations.comicvine.ComicVine') as cv:
+            result = self.request('POST', '/1/resolve-extra', {'label':'Action Comics (2016) #1'})
+            self.assertTrue(result['item']['owned'])
+            result = self.request('POST', '/1/resolve-extra', {'label':'Action Comics (2023) #1'})
+            self.assertEqual({c['series_cv'] for c in result['choices']}, {102,103})
+            result = self.request('POST', '/1/resolve-extra',
+                                  {'label':'Action Comics (2023) #1', 'series_cv':103})
+            self.assertEqual(result['item']['comicvine_id'], 503)
+            cv.assert_not_called()
+        book = self.request()[0]
+        self.assertIn('Action Comics (1938) #1', book['missing_extras'])
+        self.assertEqual(book['extra_requirements'][1]['item']['comicvine_id'], 503)
+        self.request('POST', '/1/assemble', status=409)
+        self.request('POST', '/1/resolve-extra', {'label':'Unrelated #1'}, 400)
+
+    def test_loupe_adds_only_exact_new_run_and_reuses_it(self):
+        label = 'Superman Special (2024) #1'
+        self.apply([dict(title='Event', issue_range=[1,1], missing_extras=[label])])
+        vol = dict(comicvine_id=104, title='Superman Special', year=2024, translated=False)
+        issue = dict(comicvine_id=504, issue_number='1', calculated_issue_number=1,
+                     title='Special', date='2024-03-01', description='')
+        metadata = dict(vol, issues=[issue])
+        def add(cv, root, monitored, scheme, new, **kwargs):
+            self.assertEqual((cv, root, monitored, scheme, new), (104, 1, False, MonitorScheme.NONE, False))
+            self.assertEqual(kwargs, {'metadata':metadata,'reference_only':True,'special_version':SpecialVersion.ONE_SHOT})
+            self.db.execute("""INSERT INTO volumes
+                (id,title,year,comicvine_id,root_folder,folder,monitored,monitor_new_issues)
+                VALUES(4,'Superman Special',2024,104,1,?,0,0)""", (str(self.root/'1'/'Special'),))
+            self.db.execute("""INSERT INTO issues
+                (id,comicvine_id,volume_id,issue_number,calculated_issue_number,monitored)
+                VALUES(4,504,4,'1',1,0)""")
+            return 4
+        with patch('backend.implementations.comicvine.ComicVine') as cv, patch(
+                'backend.implementations.volumes.Library.add', side_effect=add) as native:
+            api = cv.return_value
+            api.search_volumes = AsyncMock(return_value=[vol, dict(vol, comicvine_id=999, title='Other Special')])
+            api.fetch_volume = AsyncMock(return_value=metadata)
+            result = self.request('POST', '/1/resolve-extra', {'label':label})
+            self.assertEqual(result['item']['comicvine_id'], 504)
+            self.assertFalse(result['item']['owned'])
+            self.assertFalse(result['item']['series_monitored'])
+            self.assertFalse(result['item']['monitored'])
+            self.assertEqual(self.request('POST', '/1/resolve-extra', {'label':label}), result)
+            native.assert_called_once()
+        self.assertEqual(self.request()[0]['extra_requirements'][0]['item']['volume_id'], 4)
+
+    def test_loupe_does_not_add_run_without_the_issue(self):
+        label = 'Action Comics (1938) #1064'
+        self.apply([dict(title='Event', issue_range=[1,1], missing_extras=[label])])
+        a = dict(comicvine_id=103,title='Action Comics',year=1938,translated=False)
+        b = dict(a,comicvine_id=102,year=2016)
+        with patch('backend.implementations.comicvine.ComicVine') as cv, patch(
+                'backend.implementations.volumes.Library.add') as native:
+            cv.return_value.search_volumes = AsyncMock(return_value=[a,b])
+            cv.return_value.fetch_volume = AsyncMock(return_value=dict(a,issues=[]))
+            result = self.request('POST', '/1/resolve-extra', {'label':label})
+            self.assertEqual(result['choices'], [{'series_cv':102,'series_name':'Action Comics','year':2016}])
+            native.assert_not_called()

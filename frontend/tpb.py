@@ -5,10 +5,11 @@ from io import BytesIO
 from flask import request, send_file
 
 from backend.features.tpb import catalog, covers, discovery
+from backend.base.definitions import KapowarrException
 
 from backend.features.tpb.books import Conflict
 from backend.features.tpb.boundaries import boundaries, export_map
-from backend.features.tpb.service import _series, manual_book, shelf
+from backend.features.tpb.service import _series, manual_book, shelf, resolve_extra
 from backend.features.tpb.storage import archive_path, builds, jobs, private_root
 from backend.features.tpb.worker import enqueue
 from backend.internals.db import get_db
@@ -19,6 +20,7 @@ def register_tpb(api, auth, return_api):
 
     @api.route(base + '/discovery', methods=['GET', 'POST'], defaults={'action': 'discovery'})
     @api.route(base + '/isbn', methods=['POST'], defaults={'action': 'isbn'})
+    @api.route(base + '/<int:book_id>/resolve-extra', methods=['POST'], defaults={'action': 'resolve-extra'})
     @api.route(base + '/<int:book_id>/cover', methods=['GET', 'POST', 'PUT'], defaults={'action': 'cover'})
     @api.route(base + '/jobs', methods=['GET'], defaults={'action': 'jobs'})
     @api.route(base + '/assemble', methods=['POST'], defaults={'action': 'assemble'})
@@ -38,6 +40,8 @@ def register_tpb(api, auth, return_api):
                 if request.method in ('GET', 'HEAD'):
                     return return_api(discovery.review(db, volume_id))
                 return return_api(discovery.advance(db, volume_id, request.get_json(silent=True)))
+            if action == 'resolve-extra':
+                return return_api(resolve_extra(db, volume_id, book_id, request.get_json(silent=True)))
             if action == 'isbn':
                 data = request.get_json(silent=True)
                 if not isinstance(data, dict) or set(data) != {'isbn'}:
@@ -81,6 +85,8 @@ def register_tpb(api, auth, return_api):
             book = manual_book(db, volume_id, request.get_json(silent=True),
                                preview=preview, book_id=book_id)
             return return_api(book, code=201 if not preview and book_id is None else 200)
+        except KapowarrException as exc:
+            return return_api(**exc.api_response)
         except LookupError as exc:
             return return_api({}, str(exc), 404)
         except ValueError as exc:

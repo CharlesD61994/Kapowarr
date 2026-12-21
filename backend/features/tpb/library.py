@@ -159,6 +159,10 @@ def resolve(db: Cursor, ids: Iterable[int]) -> Dict[int, dict]:
 
 
 
+def series_key(name):
+    return " ".join(re.findall(r"\w+", name.casefold()))
+
+
 def extra_requirements(db, metadata):
     """Resolve portable extra references without guessing a run or reading order.
 
@@ -183,9 +187,9 @@ def extra_requirements(db, metadata):
             rows = db.execute("""
                 SELECT i.comicvine_id, v.title, v.year, i.issue_number, v.special_version
                 FROM volumes v JOIN issues i ON i.volume_id=v.id
-                WHERE v.title=? COLLATE NOCASE AND i.issue_number=? COLLATE NOCASE
-                LIMIT 101
-            """, (name.strip(), number)).fetchall()
+                WHERE i.issue_number=? COLLATE NOCASE
+            """, (number,)).fetchall()
+            rows = [row for row in rows if series_key(row[1]) == series_key(name)]
             if len(rows) <= 100:
                 options = [dict(comicvine_id=cv, series_name=title, year=run_year,
                                 number=num, exact_year=year is None or year == run_year)
