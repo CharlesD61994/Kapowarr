@@ -23,8 +23,6 @@ function setupTPBs(parent, apiKey, initialShelf) {
 	const previouslyAssembled = new Set();
 	let refreshOnRelease = false;
 	let shelfBooks = [];
-	let coverSession = null;
-	let coverBatch = null;
 	const mounted = new Map();
     const retireSessions = new Map();
     const pendingFinalizations = new Map();
@@ -77,6 +75,12 @@ function setupTPBs(parent, apiKey, initialShelf) {
 			}
 		}
 	}
+
+	const covers = createTPBCovers({
+		base, apiKey, node, button, run, notify, message, shelf,
+		books: () => shelfBooks,
+		cardEntry: id => mounted.get(id)?.entry
+	});
 
 	function label(item) {
 		return item.series_name ? item.series_name + ' (' + (item.year || '–') + ') #' +
@@ -208,139 +212,6 @@ function setupTPBs(parent, apiKey, initialShelf) {
 		}
 		menu.append(toggle, content);
 		return menu;
-	}
-
-	async function coverLookup(book, isbn = '') {
-		coverSession = {id: book.id, isbn: isbn || book.isbn || '', loading: true, result: null, error: ''};
-		await shelf();
-		try {
-			const response = await sendAPI('POST', base + '/' + book.id + '/cover', apiKey, {},
-				isbn ? {isbn} : {});
-			const {result} = await response.json();
-			coverSession.result = result;
-		} catch (error) {
-			const body = error instanceof Response ? await error.json().catch(() => null) : null;
-			coverSession.error = body?.error || error.message || 'Cover search failed. Try an ISBN.';
-		}
-		coverSession.loading = false;
-		await shelf();
-		if (coverSession.result?.candidates?.length === 0) {
-			message.textContent = 'No exact cover match. Enter an ISBN or keep the existing cover.';
-		}
-	}
-
-	async function uploadCover(book, file) {
-		if (file.size > 20 * 1024 * 1024) throw Error('This image is too large (20 MB maximum).');
-		const image = await new Promise((resolve, reject) => {
-			const reader = new FileReader();
-			reader.onload = () => resolve(reader.result.split(',')[1]);
-			reader.onerror = () => reject(Error('Could not read this image.'));
-			reader.readAsDataURL(file);
-		});
-		const session = coverSession;
-		try {
-			const response = await sendAPI('POST', base + '/' + book.id + '/cover', apiKey, {}, {image});
-			const {result} = await response.json();
-			session.result = result;
-			session.error = '';
-		} catch (error) {
-			const body = error instanceof Response ? await error.json().catch(() => null) : null;
-			throw Error(body?.error || error.message || 'Could not upload this image.');
-		}
-		await shelf();
-	}
-
-	async function nextCover() {
-		coverSession = null;
-		if (coverBatch) {
-			while (coverBatch.ids.length) {
-				const id = coverBatch.ids.shift();
-				coverBatch.index++;
-				const book = shelfBooks.find(b => b.id === id);
-				if (book && !book.cover && !['queued', 'running'].includes(book.job?.status)) {
-					await coverLookup(book);
-					mounted.get(id)?.entry.querySelector('.tpb-cover-review')?.scrollIntoView({block: 'center'});
-					return;
-				}
-			}
-			coverBatch = null;
-			notify('Cover review complete.');
-		}
-		await shelf();
-	}
-
-	function renderCoverReview(book) {
-		const panel = node('div', '');
-		panel.className = 'tpb-cover-review';
-		const session = coverSession;
-		if (session?.id !== book.id) return panel;
-		if (coverBatch) panel.append(node('h3', 'Cover review ' + coverBatch.index + ' / ' + coverBatch.total));
-		if (session.loading) {
-			panel.append(node('p', 'Searching official editions and covers…'));
-			return panel;
-		}
-		const results = session.result?.candidates || (session.result?.jpeg ? [session.result] : []);
-		if (session.error || !results.length)
-			panel.append(node('p', session.error || 'No confirmed paperback cover found. Enter the ISBN to search again.'));
-		for (const result of results) {
-			const candidate = node('article', '');
-			const picture = node('img', '');
-			picture.className = 'tpb-cover';
-			picture.alt = 'Candidate cover for ISBN ' + result.isbn;
-			picture.src = 'data:image/jpeg;base64,' + result.jpeg;
-			const provider = result.source === 'upload' ? 'Your image' :
-				result.source.includes('penguinrandomhouse') || result.source.includes('prhcomics') ?
-				'Publisher' : 'Open Library';
-			if (result.title) candidate.append(node('strong', result.title));
-			candidate.append(picture, node('p', result.width + ' × ' + result.height +
-				' · ' + result.quality + (result.isbn ? ' · ISBN ' + result.isbn : '') + ' · ' + provider),
-				button('Use this cover', () => run(async () => {
-					const response = await sendAPI('PUT', base + '/' + book.id + '/cover', apiKey, {},
-						{revision: result.revision, sha256: result.sha256, isbn: result.isbn});
-					const {result: saved} = await response.json();
-					if (saved.queued) message.textContent = 'Updating the assembled CBZ.';
-					await nextCover();
-				})));
-			panel.append(candidate);
-		}
-		if (session.result?.notices?.length) {
-			const details = node('details', '');
-			details.append(node('summary', 'Search details'));
-			session.result.notices.forEach(note => details.append(node('p', note)));
-			panel.append(details);
-		}
-		const fields = node('div', '');
-		fields.className = 'tpb-fields';
-		const label = node('label', 'ISBN (optional)');
-		const input = node('input', '');
-		input.value = session.isbn;
-		input.maxLength = 40;
-		input.inputMode = 'text';
-		input.oninput = () => { if (coverSession === session) session.isbn = input.value; };
-		label.append(input);
-		fields.append(label, button('Find by ISBN', () => run(async () => {
-			if (!input.value.trim()) throw Error('Enter an ISBN first.');
-			await coverLookup(book, input.value.trim());
-		})));
-		panel.append(fields);
-		const controls = node('div', '');
-		controls.className = 'tpb-row';
-		const picker = node('input', '');
-		picker.type = 'file';
-		picker.accept = 'image/jpeg,image/png,image/webp';
-		picker.hidden = true;
-		picker.onchange = () => {
-			const file = picker.files[0];
-			if (file) run(() => uploadCover(book, file));
-		};
-		controls.append(button('Upload cover', () => picker.click()), picker);
-		controls.append(button('Keep existing cover', () => run(nextCover)));
-		if (coverBatch) controls.append(button('Stop cover review', () => run(async () => {
-			coverSession = coverBatch = null;
-			await shelf();
-		})));
-		panel.append(controls);
-		return panel;
 	}
 
 	function card(book, preview = false) {
@@ -565,11 +436,10 @@ function setupTPBs(parent, apiKey, initialShelf) {
 			}
 			if (!busy) {
 				secondary.push(button('Find official cover', () => run(async () => {
-					coverBatch = null;
-					await coverLookup(book);
+					await covers.find(book);
 				})));
 			}
-			if (coverSession?.id === book.id) entry.append(renderCoverReview(book));
+			if (covers.isOpen(book.id)) entry.append(covers.render(book));
             if (retireSessions.has(book.id)) entry.append(renderRetireReview(book));
 
 			if (secondary.length) actions.prepend(cardMenu(book, secondary));
@@ -790,13 +660,6 @@ function setupTPBs(parent, apiKey, initialShelf) {
         return book.cover ? (book.cover.sha || book.revision) : '';
     }
 
-    function reviewKey(book) {
-        if (coverSession?.id !== book.id) return '';
-        return JSON.stringify([coverSession.loading, coverSession.error,
-            coverSession.result?.candidates?.map(c => c.sha256), coverSession.result?.sha256,
-            coverSession.result?.notices, coverBatch?.index, coverBatch?.total]);
-    }
-
     function clearFinalizationNotice(id) {
         clearTimeout(finalizationNotices.get(id));
         finalizationNotices.delete(id);
@@ -852,7 +715,7 @@ function setupTPBs(parent, apiKey, initialShelf) {
                 searches: displayIssues(book).filter(isSearching).map(searchKey),
                 finalizationNotice: finalizationNotices.has(book.id)
             });
-            const cover = coverKey(book), review = reviewKey(book);
+            const cover = coverKey(book), review = covers.key(book);
             let saved = mounted.get(book.id);
             if (!saved || saved.key !== key || saved.review !== review || saved.retire !== retireKey) {
                 const next = card(book);
@@ -1092,8 +955,7 @@ function setupTPBs(parent, apiKey, initialShelf) {
 	el('find-covers').onclick = () => run(async () => {
 		const ids = shelfBooks.filter(book => !book.cover &&
 			!['queued', 'running'].includes(book.job?.status)).map(book => book.id);
-		coverBatch = {ids, index: 0, total: ids.length};
-		await nextCover();
+		await covers.reviewAll(ids);
 	});
 	for (const action of el('shelf-menu').querySelectorAll('button')) {
 		action.addEventListener('click', () => { el('shelf-menu').open = false; });
