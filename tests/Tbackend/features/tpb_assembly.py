@@ -165,6 +165,24 @@ class AssemblyTests(LibraryFixture):
         with self.assertRaisesRegex(ValueError, 'Invalid comic archive signature'):
             archive.inspect_source(mislabeled, self.root, cv=502)
 
+    def test_identical_copies_are_usable_but_different_ones_need_review(self):
+        copy = self.paths[1].with_name('copy.cbz')
+        copy.write_bytes(self.originals[1])
+        self.db.execute('INSERT INTO files VALUES (90, ?, ?)', (str(copy), copy.stat().st_size))
+        self.db.execute('INSERT INTO issues_files VALUES (90, 2, 0)')
+        self.assertTrue(all(c['usable'] for c in self.run_job('check')['checks']))
+        with ZipFile(copy, 'w') as z:
+            z.writestr('1.png', self.pages[0])
+        with self.assertLogs(worker.log, level='ERROR'):
+            checks = self.run_job('check', status='failed')['checks']
+        self.assertIn('Two different files', checks[1]['reason'])
+
+    def test_damaged_page_is_named(self):
+        with ZipFile(self.paths[1], 'w') as z:
+            z.writestr('007.png', self.pages[2][:20])
+        with self.assertRaisesRegex(ValueError, 'Damaged page 007.png'):
+            archive.inspect_source(self.paths[1], self.root, cv=502)
+
     def test_shared_without_index_owned_but_not_usable(self):
         self.db.execute('INSERT INTO issues_files VALUES (1,2,0)')
         with self.assertLogs(worker.log, level='ERROR'):

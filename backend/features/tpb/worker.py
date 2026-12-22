@@ -228,7 +228,14 @@ def _select_sources(db, root, ids, progress):
                 sources.append(source)
             except (ValueError, BadZipFile, OSError, KeyError, IndexError, TypeError,
                     RuntimeError, SyntaxError) as exc:
-                result['reason'] = str(exc)[:150] if type(exc) is ValueError else 'Invalid comic archive'
+                result['reason'] = str(exc)[:150] if type(exc) is ValueError else \
+                    'Unreadable comic file, download the issue again'
+        if len(sources) > 1 and not any(s.indexed for s in sources):
+            # Copies with the same pages in the same order are not a choice.
+            # Publication retires the extra copy once the TPB is verified.
+            pages = {tuple(p['sha256'] for p in s.entries[cv]['pages']) for s in sources}
+            if len(pages) == 1:
+                sources = sources[:1]
         if len(sources) == 1:
             source = sources[0]
             selected.append(source)
@@ -241,7 +248,7 @@ def _select_sources(db, root, ids, progress):
                                  series_name=item['series_name'], year=item['year'],
                                  kind=item['kind']))
         elif sources:
-            result['reason'] = 'Multiple individual files require review'
+            result['reason'] = 'Two different files: open Details, then Files, and delete one'
         checks.append(result)
         progress(index)
     seen = {}

@@ -25,7 +25,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory, TemporaryFile
 from threading import Timer
-from zipfile import ZIP_DEFLATED, ZIP_STORED, ZipFile, ZipInfo, is_zipfile
+from zipfile import (ZIP_DEFLATED, ZIP_STORED, BadZipFile, ZipFile, ZipInfo,
+                     is_zipfile)
 
 from PIL import Image
 
@@ -438,8 +439,12 @@ def inspect_source(path, root, cv=None, expected=None):
                 raise ValueError('Shared archive needs a verified Pullbox.json')
             pages = []
             for name in names:
-                data = z.read(name)
-                _image(data, name)
+                try:
+                    data = z.read(name)
+                    _image(data, name)
+                except (OSError, SyntaxError, BadZipFile, zlib.error):
+                    raise ValueError('Damaged page ' + name.rsplit('/', 1)[-1][:60] +
+                                     ', download the issue again') from None
                 pages.append(dict(member=name, sha256=hashlib.sha256(data).hexdigest()))
             xml = base64.b64encode(meta[XML]).decode('ascii') if XML in meta else None
             entry = dict(source_name=path.name, source_sha256=sha, source_size=version[2],
