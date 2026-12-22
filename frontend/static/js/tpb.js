@@ -15,6 +15,7 @@ function setupTPBs(parent, apiKey, initialShelf) {
 	const message = el('status');
 	let current, selected, reviewed, editing, addMetadata, addPreview, extraChoices;
 	let pending = false;
+	let shelfFailures = 0;
     let pendingIssuesInput;
     let readingItems = null, readingSignature = '';
     const placedCards = new Map();
@@ -979,7 +980,11 @@ function setupTPBs(parent, apiKey, initialShelf) {
                 return;
             }
             try { await shelf(true); }
-            catch (_) { scheduleShelf(2500); }
+            catch (_) {
+                // Back off so a struggling server is not polled every 2.5 s.
+                shelfFailures++;
+                scheduleShelf(Math.min(2500 * 2 ** (shelfFailures - 1), 60000));
+            }
         }, delay);
     }
 
@@ -988,6 +993,7 @@ function setupTPBs(parent, apiKey, initialShelf) {
         const generation = ++shelfGeneration;
         // Fetch task state separately, but preserve book data if this endpoint fails.
         const [{result}, tasks] = await (request || fetchTPBShelf(parent.id, apiKey));
+        shelfFailures = 0;
         if (generation !== shelfGeneration || (background && pending)) {
             refreshOnRelease = true;
             return;

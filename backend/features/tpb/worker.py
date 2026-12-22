@@ -10,6 +10,7 @@ import re
 import sqlite3
 from pathlib import Path
 from threading import Lock, Thread
+from time import sleep
 from zipfile import BadZipFile
 
 from backend.features.tpb import archive, publication, komga
@@ -114,6 +115,22 @@ def _start(path):
             Thread(target=_drain, args=(path,), name='tpb-worker', daemon=True).start()
 
 
+def _persist(db, sql, params=()):
+    """Job state must not be lost because another writer holds the database:
+    a job left 'running' blocks its book until the next restart.
+    """
+    delay = 1
+    while True:
+        try:
+            return db.execute(sql, params)
+        except sqlite3.OperationalError as exc:
+            if 'locked' not in str(exc) and 'busy' not in str(exc):
+                raise
+            log.warning('Database busy; retrying TPB job update in %ss', delay)
+            sleep(delay)
+            delay = min(delay * 2, 30)
+
+
 def _drain(path):
     con = None
     try:
@@ -123,20 +140,22 @@ def _drain(path):
         db.execute('PRAGMA foreign_keys=ON')
         while True:
             with _guard:
-                row = db.execute("""
+                row = _persist(db, """
                     SELECT * FROM tpb_jobs WHERE status='queued' ORDER BY book_id LIMIT 1
                 """).fetchone()
                 if not row:
                     _running.remove(path)
                     return
             key = row['book_id']
-            db.execute("UPDATE tpb_jobs SET status='running' WHERE book_id=?", (key,))
+            _persist(db, "UPDATE tpb_jobs SET status='running' WHERE book_id=?", (key,))
             try:
                 _execute(db, row)
             except Exception as exc:
                 log.exception('TPB operation failed for book %s', key)
                 message = str(exc) if type(exc) is ValueError else 'Archive operation failed'
-                db.execute("UPDATE tpb_jobs SET status='failed', error=? WHERE book_id=?",
+                if con.in_transaction:
+                    con.rollback()
+                _persist(db, "UPDATE tpb_jobs SET status='failed', error=? WHERE book_id=?",
                            (message[:200], key))
             else:
                 if row['action'] != 'check':
@@ -144,12 +163,15 @@ def _drain(path):
                         komga.mark_changed(db, key)
                     except Exception:
                         log.exception('Could not queue Komga synchronization for book %s', key)
-                db.execute("""
+                _persist(db, """
                     UPDATE tpb_jobs SET status='done', progress=total, staged=NULL
                     WHERE book_id=? AND status='running'
                 """, (key,))
                 if row['action'] != 'check':
-                    komga.sync(db, scan_only=True)
+                    try:
+                        komga.sync(db, scan_only=True)
+                    except Exception:
+                        log.exception('Komga scan request failed for book %s', key)
     except BaseException:
         with _guard:
             _running.discard(path)
