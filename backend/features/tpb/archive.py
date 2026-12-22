@@ -44,6 +44,14 @@ RAR5 = b'Rar!\x1a\x07\x01\x00'
 SEVEN_ZIP = b'7z\xbc\xaf\x27\x1c'
 
 
+def _junk(name: str) -> bool:
+    """Harmless extras often left in comic archives; never pages or metadata."""
+    parts = name.casefold().split('/')
+    return ('__macosx' in parts or parts[-1].startswith('._')
+            or parts[-1] in ('thumbs.db', '.ds_store', 'desktop.ini')
+            or parts[-1].endswith(('.nfo', '.sfv', '.txt', '.url', '.diz')))
+
+
 def stamp(path: Path) -> list[int]:
     if path.resolve(strict=True) != path or not path.is_file():
         raise ValueError('Missing or unsafe archive')
@@ -191,8 +199,8 @@ def _rar4_solid_zip(handle, temp):
                     total += size
                     if not 0 < size <= PAGE_LIMIT or total > MAX_BYTES or item.CRC is None:
                         raise ValueError('RAR member size or CRC invalid')
-                    if Path(name).suffix.lower() not in SUFFIXES and name != INDEX and parts[-1].casefold() != XML.lower():
-                        raise ValueError('Unsupported archive sidecar')
+                    if Path(name).suffix.lower() not in SUFFIXES and name != INDEX and parts[-1].casefold() != XML.lower() and not _junk(name):
+                        raise ValueError('Unsupported archive sidecar: ' + parts[-1][:80])
                     members.append(item)
             temp.seek(0)
             temp.truncate()
@@ -270,8 +278,8 @@ def _source_zip(handle):
                     expanded += size
                     if expanded > MAX_BYTES:
                         raise ValueError('Expanded archive exceeds size limit')
-                    if Path(name).suffix.lower() not in SUFFIXES and name != INDEX and parts[-1].casefold() != XML.lower():
-                        raise ValueError('Unsupported archive sidecar')
+                    if Path(name).suffix.lower() not in SUFFIXES and name != INDEX and parts[-1].casefold() != XML.lower() and not _junk(name):
+                        raise ValueError('Unsupported archive sidecar: ' + parts[-1][:80])
                     actual = 0
                     with target.open(ZipInfo(name), 'w', force_zip64=True) as out:
                         for block in item.get_blocks(block_size=1024**2):
@@ -305,7 +313,7 @@ def _image_members(z):
                 or item.flag_bits & 1 or item.compress_type not in (ZIP_STORED, ZIP_DEFLATED)):
             raise ValueError('Unsafe, encrypted or duplicate archive member')
         seen.add(name.casefold())
-        if item.is_dir():
+        if item.is_dir() or _junk(name):
             continue
         expanded += item.file_size
         if expanded > MAX_BYTES or not 0 < item.file_size <= PAGE_LIMIT:
@@ -318,7 +326,7 @@ def _image_members(z):
                 raise ValueError('Ambiguous or oversized metadata')
             metadata[key] = z.read(item)
         else:
-            raise ValueError('Unsupported archive sidecar')
+            raise ValueError('Unsupported archive sidecar: ' + parts[-1][:80])
     if not 0 < len(images) <= MAX_PAGES:
         raise ValueError('No usable pages or too many pages')
     return sorted(images, key=lambda n: [int(s) if s.isdigit() else s.casefold()

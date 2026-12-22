@@ -148,6 +148,10 @@ class PublicationTests(LibraryFixture):
                 (10 + n, 510 + n, str(n), n))
         self.db.execute('UPDATE volumes SET monitored=0 WHERE id=2')
         self.assertEqual(publication.hidden_collected_volumes(self.db), {2})
+        # However many issues the TPB borrows.
+        self.db.executemany('INSERT INTO tpb_members(book_id,issue_cv,position) VALUES (1,?,?)',
+                            [(512, 10), (513, 11)])
+        self.assertEqual(publication.hidden_collected_volumes(self.db), {2})
         self.db.execute('UPDATE issues SET monitored=1 WHERE id=12')
         self.assertEqual(publication.hidden_collected_volumes(self.db), set())
         self.db.execute('UPDATE issues SET monitored=0 WHERE id=12')

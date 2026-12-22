@@ -567,12 +567,12 @@ def hidden_collected_volumes(db):
                 published.add(path)
         required = {r[0] for r in db.execute('SELECT id FROM issues WHERE volume_id=?', (vid,))}
         if covered != required:
-            # A longer run that nobody follows, present only through one or two
-            # issues borrowed by another series' TPB, is also just a companion.
+            # A run that nobody follows, present only through issues borrowed
+            # by other series' TPBs, is also just a companion, whatever its size.
             followed = db.execute("""SELECT 1 FROM volumes v WHERE v.id=? AND
                 (v.monitored OR EXISTS (SELECT 1 FROM issues i
                     WHERE i.volume_id=v.id AND i.monitored))""", (vid,)).fetchone()
-            if followed or not 1 <= len(covered) <= 2:
+            if followed or not covered:
                 continue
         files = db.execute("""SELECT f.filepath FROM files f JOIN issues_files m ON m.file_id=f.id
             JOIN issues i ON i.id=m.issue_id WHERE i.volume_id=?
