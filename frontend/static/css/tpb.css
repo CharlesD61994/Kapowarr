@@ -554,3 +554,8 @@
 	background: var(--background-color);
 	color: var(--text-color);
 }
+
+/* Keep the uncollected issues close to the TPB cards above them. */
+#volume-content > #tpb-panel { padding-bottom: .35rem; }
+#volume-content > #tpb-uncollected { padding-block: .25rem; }
+#volume-issues .issue-sort { margin-bottom: .35rem; color: var(--text-color); }
