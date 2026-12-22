@@ -5,6 +5,7 @@ from datetime import datetime
 from io import BytesIO
 from os import remove
 from os.path import basename, splitext
+from time import monotonic
 from typing import Any, Dict, List, Tuple, Union
 
 from flask import Blueprint, after_this_request, request, send_file
@@ -209,7 +210,12 @@ def auth(method):
         StartTypeHandlers.diffuse_timer(StartType.RESTART_HOSTING_CHANGES)
         StartTypeHandlers.diffuse_timer(StartType.RESTART_DB_CHANGES)
 
+        started = monotonic()
         result = method(*args, **kwargs)
+        elapsed = monotonic() - started
+        if elapsed > 3:
+            LOGGER.warning(
+                f'Slow request: {request.method} {request.path} took {elapsed:.1f}s')
 
         if result[1] > 300:
             LOGGER.debug(

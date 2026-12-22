@@ -45,10 +45,13 @@ SEVEN_ZIP = b'7z\xbc\xaf\x27\x1c'
 
 
 def _junk(name: str) -> bool:
-    """Harmless extras often left in comic archives; never pages or metadata."""
+    """Harmless extras often left in comic archives; never pages or the
+    ComicInfo metadata that is preserved in the TPB.
+    """
     parts = name.casefold().split('/')
     return ('__macosx' in parts or parts[-1].startswith('._')
-            or parts[-1] in ('thumbs.db', '.ds_store', 'desktop.ini')
+            or parts[-1] in ('thumbs.db', '.ds_store', 'desktop.ini',
+                             'metroninfo.xml', 'comet.xml')
             or parts[-1].endswith(('.nfo', '.sfv', '.txt', '.url', '.diz')))
 
 

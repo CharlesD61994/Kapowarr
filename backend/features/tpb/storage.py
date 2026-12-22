@@ -2,14 +2,48 @@
 
 from collections import OrderedDict
 import json
+import os
 import re
 from pathlib import Path
 from threading import Lock
+from time import monotonic
 
+from backend.base.logging import LOGGER
 from backend.features.tpb.archive import MAX_BYTES, _open_library_file, checksum, stamp
 
 _verified = OrderedDict()
 _verify_lock = Lock()
+_hash_lock = Lock()
+
+
+def _store():
+    """Where confirmed signatures survive a restart, next to the database."""
+    from backend.internals.db import DBConnection
+    file = DBConnection.default_file
+    return Path(file).parent / 'tpb-verified.json' if file else None
+
+
+def _saved():
+    try:
+        data = json.loads(_store().read_text(encoding='utf-8'))
+        return data if isinstance(data, dict) else {}
+    except (AttributeError, OSError, ValueError):
+        return {}
+
+
+def _save(path, current, sha):
+    store = _store()
+    if store is None:
+        return
+    data = _saved()
+    data.pop(str(path), None)
+    data[str(path)] = [list(current), sha]
+    try:
+        partial = store.with_suffix('.partial')
+        partial.write_text(json.dumps(dict(list(data.items())[-2000:])), encoding='utf-8')
+        os.replace(partial, store)
+    except OSError:
+        LOGGER.warning('Could not remember a verified TPB signature')
 
 
 def db_path(db):
@@ -53,14 +87,26 @@ def unchanged(path, version, sha):
         with _verify_lock:
             if key in _verified:
                 return _verified[key]
-        with _open_library_file(path, path.parent) as handle:
-            valid = checksum(handle) == sha
-        if stamp(path) != current:
-            return False
-        with _verify_lock:
-            _verified[key] = valid
-            while len(_verified) > 512:
-                _verified.popitem(last=False)
+        # One hash at a time: parallel page requests wait instead of reading
+        # the same large file twice.
+        with _hash_lock:
+            with _verify_lock:
+                if key in _verified:
+                    return _verified[key]
+            valid = _saved().get(str(path)) == [list(current), sha]
+            if not valid:
+                started = monotonic()
+                with _open_library_file(path, path.parent) as handle:
+                    valid = checksum(handle) == sha
+                if stamp(path) != current:
+                    return False
+                LOGGER.info(f'Verified TPB file {path.name} in {monotonic() - started:.1f}s')
+                if valid:
+                    _save(path, current, sha)
+            with _verify_lock:
+                _verified[key] = valid
+                while len(_verified) > 512:
+                    _verified.popitem(last=False)
         return valid
     except (OSError, RuntimeError, ValueError, TypeError, IndexError):
         return False
