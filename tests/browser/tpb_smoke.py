@@ -24,6 +24,7 @@ from frontend.ui import ui
 def check_header(s):
     """Series header, its menus and the native issue menu."""
     page, width = s.page, s.width
+    series_header_metrics = None  # Measured on mobile only.
     assert page.locator('#volume-issues').is_visible()
     assert page.eval_on_selector('#volume-content', 'el => getComputedStyle(el).overflowY') == (
         'visible' if width <= 720 else 'auto')
