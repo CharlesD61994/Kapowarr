@@ -65,6 +65,8 @@ def register_tpb(api, auth, return_api):
                                      mimetype='image/jpeg', max_age=0), 200
                 if request.method == 'POST':
                     data = request.get_json(silent=True) or {}
+                    if isinstance(data, dict) and set(data) == {'image'}:
+                        return return_api(covers.upload(db, volume_id, book_id, data['image']))
                     if not isinstance(data, dict) or set(data) - {'isbn'}:
                         raise ValueError('Enter an ISBN or search by title')
                     return return_api(covers.preview(db, volume_id, book_id, data.get('isbn')))

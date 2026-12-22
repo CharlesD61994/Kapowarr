@@ -335,6 +335,20 @@ def preview(db, volume_id, book_id, requested=None):
     return dict(candidates=candidates, notices=notices)
 
 
+def upload(db, volume_id, book_id, encoded):
+    """Preview the user's own image. Nothing is saved until it is selected."""
+    book = _book(db, volume_id, book_id)
+    _idle(db, book_id)
+    if not isinstance(encoded, str) or len(encoded) > 28 * 1024**2:
+        raise ValueError('Cover exceeds size limit')
+    try:
+        data = base64.b64decode(encoded, validate=True)
+    except ValueError:
+        raise ValueError('Unreadable cover image') from None
+    data, width, height = inspect_image(data)
+    return _remember(db, book, book['isbn'], (data, width, height, 'upload'))
+
+
 def select(db, volume_id, book_id, body):
     if (not isinstance(body, dict) or set(body) not in ({'revision', 'sha256'}, {'revision', 'sha256', 'isbn'})):
         raise ValueError('Select a reviewed cover')
@@ -343,7 +357,8 @@ def select(db, volume_id, book_id, body):
         raise ValueError('Invalid cover checksum')
     book = _book(db, volume_id, book_id)
     key, current = book['id'], book['revision']
-    isbn = catalog.code(body.get('isbn', book['isbn']))
+    isbn = body.get('isbn', book['isbn'])
+    isbn = catalog.code(isbn) if isbn else ''
     if revision != current:
         raise Conflict('Book changed. Look up the cover again.')
     identity = (db_path(db) or id(db.connection), key, revision, isbn, sha)

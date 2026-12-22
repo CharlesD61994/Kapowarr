@@ -228,6 +228,27 @@ function setupTPBs(parent, apiKey, initialShelf) {
 		}
 	}
 
+	async function uploadCover(book, file) {
+		if (file.size > 20 * 1024 * 1024) throw Error('This image is too large (20 MB maximum).');
+		const image = await new Promise((resolve, reject) => {
+			const reader = new FileReader();
+			reader.onload = () => resolve(reader.result.split(',')[1]);
+			reader.onerror = () => reject(Error('Could not read this image.'));
+			reader.readAsDataURL(file);
+		});
+		const session = coverSession;
+		try {
+			const response = await sendAPI('POST', base + '/' + book.id + '/cover', apiKey, {}, {image});
+			const {result} = await response.json();
+			session.result = result;
+			session.error = '';
+		} catch (error) {
+			const body = error instanceof Response ? await error.json().catch(() => null) : null;
+			throw Error(body?.error || error.message || 'Could not upload this image.');
+		}
+		await shelf();
+	}
+
 	async function nextCover() {
 		coverSession = null;
 		if (coverBatch) {
@@ -266,11 +287,12 @@ function setupTPBs(parent, apiKey, initialShelf) {
 			picture.className = 'tpb-cover';
 			picture.alt = 'Candidate cover for ISBN ' + result.isbn;
 			picture.src = 'data:image/jpeg;base64,' + result.jpeg;
-			const provider = result.source.includes('penguinrandomhouse') || result.source.includes('prhcomics') ?
+			const provider = result.source === 'upload' ? 'Your image' :
+				result.source.includes('penguinrandomhouse') || result.source.includes('prhcomics') ?
 				'Publisher' : 'Open Library';
 			if (result.title) candidate.append(node('strong', result.title));
 			candidate.append(picture, node('p', result.width + ' × ' + result.height +
-				' · ' + result.quality + ' · ISBN ' + result.isbn + ' · ' + provider),
+				' · ' + result.quality + (result.isbn ? ' · ISBN ' + result.isbn : '') + ' · ' + provider),
 				button('Use this cover', () => run(async () => {
 					const response = await sendAPI('PUT', base + '/' + book.id + '/cover', apiKey, {},
 						{revision: result.revision, sha256: result.sha256, isbn: result.isbn});
@@ -302,6 +324,15 @@ function setupTPBs(parent, apiKey, initialShelf) {
 		panel.append(fields);
 		const controls = node('div', '');
 		controls.className = 'tpb-row';
+		const picker = node('input', '');
+		picker.type = 'file';
+		picker.accept = 'image/jpeg,image/png,image/webp';
+		picker.hidden = true;
+		picker.onchange = () => {
+			const file = picker.files[0];
+			if (file) run(() => uploadCover(book, file));
+		};
+		controls.append(button('Upload cover', () => picker.click()), picker);
 		controls.append(button('Keep existing cover', () => run(nextCover)));
 		if (coverBatch) controls.append(button('Stop cover review', () => run(async () => {
 			coverSession = coverBatch = null;

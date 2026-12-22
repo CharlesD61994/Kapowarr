@@ -344,13 +344,26 @@ def smoke(browser, width):
         page.wait_for_function("old => [...document.querySelectorAll('#tpb-books img.tpb-thumbnail')].some(i => i.alt === 'Superman: Example Event cover' && i.getAttribute('src') !== old)", arg=old_src)
         event.get_by_role('link', name='Download TPB').wait_for()
         assert event.locator('.tpb-chevron').count() == 0
+        # The user's own image follows the same preview-then-approve flow.
+        own = BytesIO()
+        Image.new('RGB', (600, 900), 'navy').save(own, 'PNG')
+        im_src = event.locator('img.tpb-thumbnail').get_attribute('src')
+        event.locator('.tpb-menu summary').click()
+        event.get_by_role('button', name='Find official cover').click()
+        event.locator('.tpb-cover-review input[type=file]').set_input_files(
+            files=[dict(name='own.png', mimeType='image/png', buffer=own.getvalue())])
+        event.get_by_text('Your image').wait_for()
+        event.get_by_role('button', name='Use this cover').click()
+        page.wait_for_function("old => [...document.querySelectorAll('#tpb-books img.tpb-thumbnail')].some(i => i.alt === 'Superman: Example Event cover' && i.getAttribute('src') !== old)", arg=im_src)
+        old_src_after_upload = event.locator('img.tpb-thumbnail').get_attribute('src')
+        event.get_by_role('link', name='Download TPB').wait_for()
         # Bulk review finds the missing ISBN by title; never replaces an existing cover.
         page.locator('#tpb-shelf-menu summary').click()
         page.get_by_role('button', name='Find all missing covers').click()
         card.get_by_text('Cover review 1 / 1', exact=True).wait_for()
         card.get_by_role('button', name='Use this cover').click()
         card.get_by_role('img', name='Crossroads cover').wait_for()
-        assert event.locator('img.tpb-thumbnail').get_attribute('src') != old_src
+        assert event.locator('img.tpb-thumbnail').get_attribute('src') == old_src_after_upload
         assert page.eval_on_selector('#tpb-panel', 'p => p.scrollWidth <= p.clientWidth')
         # Repeated progress updates keep the card and the existing image connected.
         page.evaluate("""() => {
