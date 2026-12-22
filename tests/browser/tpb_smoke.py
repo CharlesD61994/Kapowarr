@@ -346,7 +346,9 @@ def smoke(browser, width):
         assert event.locator('.tpb-chevron').count() == 0
         # The user's own image follows the same preview-then-approve flow.
         own = BytesIO()
-        Image.new('RGB', (600, 900), 'navy').save(own, 'PNG')
+        picture = Image.new('RGB', (600, 900), 'navy')
+        picture.paste('gold', (0, 0, 600, 300))  # A flat colour is refused as a placeholder.
+        picture.save(own, 'PNG')
         im_src = event.locator('img.tpb-thumbnail').get_attribute('src')
         event.locator('.tpb-menu summary').click()
         event.get_by_role('button', name='Find official cover').click()
