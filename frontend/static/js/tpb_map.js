@@ -10,7 +10,12 @@ function setupTPBMap({mapURL, apiKey, parent, el, node, button, run, card, form,
 		el('map-submit').textContent = 'Preview boundaries';
 	}
 	function parseMap() {
-		const data = JSON.parse(raw.value);
+        let data;
+        try {
+            data = JSON.parse(raw.value);
+        } catch (error) {
+            throw Error('The JSON is not valid: ' + error.message);
+        }
 		const list = Array.isArray(data) ? data : data?.books;
 		if (!Array.isArray(list) || list.some(b => !b || typeof b !== 'object'))
 			throw Error('Expected a list of books.');

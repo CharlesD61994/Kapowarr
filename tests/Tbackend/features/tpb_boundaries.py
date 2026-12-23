@@ -192,6 +192,23 @@ class BoundariesTests(LibraryFixture):
         self.db.execute('UPDATE issues SET monitored=1-monitored')
         self.request('PUT', self.path, dict(map=self.map, token=token))
 
+    def test_issues_can_be_added_to_an_imported_book_with_absent_members(self):
+        self.apply([dict(title='Event', volume=1,
+                         issues=[{'comicvine_id':501}, {'comicvine_id':999}])])
+        draft = dict(title='Event', volume=1, isbn='',
+                     issues=[{'comicvine_id':cv} for cv in (501,999,502)])
+        self.request('POST', '/preview', draft)
+        self.request('PUT', '/1', dict(draft, revision=1))
+        self.assertEqual(len(self.request()[0]['issues']), 3)
+        self.request('POST', '/preview', dict(draft, issues=[{'comicvine_id':998}]), 400)
+
+    def test_import_errors_name_the_book(self):
+        response = self.client.post(self.url + self.path, query_string={'api_key':'fixture'},
+                                    json=[self.map['books'][0], dict(title='Broken', issue_range=[7,9])])
+        self.assertEqual(response.status_code, 400)
+        self.assertTrue(response.json['error'].startswith('Book 2 (Broken): Unknown'), response.json)
+        self.assertEqual(self.request(), [])
+
     def test_loupe_reuses_owned_and_confirms_wrong_run(self):
         self.apply([dict(title='Event', issue_range=[1,1], missing_extras=[
             'Action Comics (2016) #1', 'Action Comics (2023) #1'])])

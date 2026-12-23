@@ -104,59 +104,62 @@ def _definitions(db, volume_id, series_cv, data):
     latest = max((int(n) for n in numbers if re.fullmatch(r'\d{1,6}', n)), default=-1)
     seen_ids, volumes = set(), set()
     count = 0
-    for raw in data:
-        if not isinstance(raw, dict) or raw.keys() - FIELDS:
-            raise ValueError('Invalid or unknown book fields')
-        refs, bounds = raw.get('issues', []), raw.get('issue_range')
-        if not isinstance(refs, list) or bool(refs) == (bounds is not None):
-            raise ValueError('Specify ordered issues or one inclusive issue_range')
-        pending = []
-        if bounds is not None:
-            if (not isinstance(bounds, list) or len(bounds) != 2 or
-                    any(type(n) is not int for n in bounds) or
-                    not 0 <= bounds[1] - bounds[0] < 500):
-                raise ValueError('Invalid range (maximum 500 issues)')
-            ids = []
-            for n in range(bounds[0], bounds[1] + 1):
-                number = str(n)
-                if number in numbers and numbers[number] is not None:
-                    ids.append(numbers[number])
-                elif number not in numbers and n > latest and series_year and ids:
-                    # A future tail belongs to the selected native run, not
-                    # another volume with the same title or issue number.
-                    pending.append(f'{series_name} ({series_year}) #{number}')
-                else:
-                    raise ValueError(f'Unknown or ambiguous #{n}. Specify exact ComicVine IDs')
-            if pending:
-                raw = dict(raw)
-                extras = raw.get('missing_extras', '')
-                if extras is None:
-                    extras = ''
-                if isinstance(extras, str):
-                    extras = [x.strip() for x in extras.split(';') if x.strip()]
-                if not isinstance(extras, list) or any(not isinstance(x, str) for x in extras):
-                    raise ValueError('Invalid missing_extras')
-                raw['missing_extras'] = list(dict.fromkeys(pending + extras))
-        else:
-            ids = [_reference(db, r) for r in refs]
-        count += len(ids) + len(pending)
-        if count > 5000:
-            raise ValueError('Maximum 5,000 issue references per map')
-        book = Definition(series_cv, raw.get('title'), tuple(ids),
-                          raw.get('volume'), raw.get('isbn') or '')
+    for position, raw in enumerate(data, 1):
         try:
+            if not isinstance(raw, dict) or raw.keys() - FIELDS:
+                raise ValueError('Invalid or unknown book fields')
+            refs, bounds = raw.get('issues', []), raw.get('issue_range')
+            if not isinstance(refs, list) or bool(refs) == (bounds is not None):
+                raise ValueError('Specify ordered issues or one inclusive issue_range')
+            pending = []
+            if bounds is not None:
+                if (not isinstance(bounds, list) or len(bounds) != 2 or
+                        any(type(n) is not int for n in bounds) or
+                        not 0 <= bounds[1] - bounds[0] < 500):
+                    raise ValueError('Invalid range (maximum 500 issues)')
+                ids = []
+                for n in range(bounds[0], bounds[1] + 1):
+                    number = str(n)
+                    if number in numbers and numbers[number] is not None:
+                        ids.append(numbers[number])
+                    elif number not in numbers and n > latest and series_year and ids:
+                        # A future tail belongs to the selected native run, not
+                        # another volume with the same title or issue number.
+                        pending.append(f'{series_name} ({series_year}) #{number}')
+                    else:
+                        raise ValueError(f'Unknown or ambiguous #{n}. Specify exact ComicVine IDs')
+                if pending:
+                    raw = dict(raw)
+                    extras = raw.get('missing_extras', '')
+                    if extras is None:
+                        extras = ''
+                    if isinstance(extras, str):
+                        extras = [x.strip() for x in extras.split(';') if x.strip()]
+                    if not isinstance(extras, list) or any(not isinstance(x, str) for x in extras):
+                        raise ValueError('Invalid missing_extras')
+                    raw['missing_extras'] = list(dict.fromkeys(pending + extras))
+            else:
+                ids = [_reference(db, r) for r in refs]
+            count += len(ids) + len(pending)
+            if count > 5000:
+                raise ValueError('Maximum 5,000 issue references per map')
+            book = Definition(series_cv, raw.get('title'), tuple(ids),
+                              raw.get('volume'), raw.get('isbn') or '')
             info = _metadata(raw, book)
-        except ValueError as exc:
-            raise ValueError(f'{book.title}: {exc}') from None
-        if book.volume:
-            if book.volume in volumes:
-                raise ValueError('Duplicate TPB volume')
-            volumes.add(book.volume)
-        if 'book_id' in info:
-            if info['book_id'] in seen_ids:
-                raise ValueError('Duplicate collection identity')
-            seen_ids.add(info['book_id'])
-        yield book, info
+            if book.volume:
+                if book.volume in volumes:
+                    raise ValueError('Duplicate TPB volume')
+                volumes.add(book.volume)
+            if 'book_id' in info:
+                if info['book_id'] in seen_ids:
+                    raise ValueError('Duplicate collection identity')
+                seen_ids.add(info['book_id'])
+            yield book, info
+        except (ValueError, TypeError) as exc:
+            # Say which book to fix: nothing is saved until all of them pass.
+            title = raw.get('title') if isinstance(raw, dict) else None
+            name = f' ({title[:60]})' if isinstance(title, str) and title else ''
+            raise ValueError(f'Book {position}{name}: {exc}') from None
 
 
 def _portable(book, info):
@@ -239,8 +242,9 @@ def boundaries(db: Cursor, volume_id: int, data, token=None) -> dict:
         adjusted.append((book, info))
     proposed = adjusted
     items = resolve(db, (cv for book, _ in proposed for cv in book.issues))
-    if any(i.get('kind') in ('tpb', 'omnibus', 'hard-cover') for i in items.values()):
-        raise ValueError('A collection cannot be used as a single issue')
+    for book, _ in proposed:
+        if any(items[cv].get('kind') in ('tpb', 'omnibus', 'hard-cover') for cv in book.issues):
+            raise ValueError(f'{book.title}: a collection cannot be used as a single issue')
     rows = [_portable(asdict(book), info) for book, info in proposed]
     keys = {_key(row) for row in rows}
     removed = [book for book, raw in old if _key(raw) not in keys]

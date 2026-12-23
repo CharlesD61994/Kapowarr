@@ -77,8 +77,16 @@ def manual_book(db: Cursor, volume_id: int, data: dict, *, preview: bool,
                       tuple(reference_cv(db, ref) for ref in refs),
                       data.get('volume'), data.get('isbn', ''))
     items = resolve(db, book.issues)
-    if any(i['issue_id'] is None and not i['verified_tpb_ids'] for i in items.values()):
-        raise ValueError('Issue not in the library')
+    # An imported book may already list issues whose series is not added yet.
+    # Keeping those must not prevent adding others.
+    known = {row[0] for row in db.execute("""
+        SELECT m.issue_cv FROM tpb_members m JOIN tpb_books b ON b.id=m.book_id
+        WHERE b.series_cv=?
+    """, (book.series_cv,))}
+    absent = [cv for cv, i in items.items()
+              if i['issue_id'] is None and not i['verified_tpb_ids'] and cv not in known]
+    if absent:
+        raise ValueError('Issue not in the library: ComicVine ' + ', '.join(map(str, absent[:5])))
     if any(i.get('kind') in ('tpb', 'hard-cover', 'omnibus') for i in items.values()):
         raise ValueError('Collection requires a verified issue index')
     result = _describe(asdict(book), items)
