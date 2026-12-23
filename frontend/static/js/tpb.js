@@ -13,7 +13,7 @@ function setupTPBs(parent, apiKey, initialShelf) {
 	const series = el('series');
 	const issue = el('issue');
 	const message = el('status');
-	let current, selected, reviewed, editing, addMetadata, addPreview, extraChoices;
+	let current, selected, reviewed, editing, addMetadata, addPreview, extraChoices, droppedExtras;
 	let pending = false;
 	let shelfFailures = 0;
     let pendingIssuesInput;
@@ -476,7 +476,11 @@ function setupTPBs(parent, apiKey, initialShelf) {
 		}
 
 		// A verified, still assembled book has no issue list or expand button.
-		if (preview || showMembers) entry.append(list);
+		if (preview) {
+            const details = node('details', '');
+            details.append(node('summary', 'Show ' + members.length + (members.length > 1 ? ' issues' : ' issue')), list);
+            entry.append(details);
+        } else if (showMembers) entry.append(list);
 		return entry;
 	}
 
@@ -807,9 +811,16 @@ function setupTPBs(parent, apiKey, initialShelf) {
         addPreview = null;
 		el('review').replaceChildren();
 		el('submit').textContent = 'Preview';
-		el('submit').disabled = !selected.length || Boolean(editing?.missing_extras &&
-            (!extraChoices?.length || extraChoices.some(cv => cv && !selected.some(i => i.comicvine_id === cv)) ||
-            new Set(extraChoices.filter(Boolean)).size !== extraChoices.filter(Boolean).length));
+		let blocked = '';
+        if (editing?.missing_extras) {
+            const chosen = (extraChoices || []).filter(Boolean);
+            if (chosen.some(cv => !selected.some(i => i.comicvine_id === cv)))
+                blocked = 'Put every chosen extra issue back in the reading order to preview.';
+            else if (new Set(chosen).size !== chosen.length)
+                blocked = 'The same issue is chosen twice.';
+        }
+        if (blocked) el('review').append(node('p', blocked));
+		el('submit').disabled = !selected.length || Boolean(blocked);
 	}
 
 	function renderOrder() {
@@ -859,6 +870,7 @@ function setupTPBs(parent, apiKey, initialShelf) {
         el('map').hidden = true;
         selected = book ? [...book.issues] : [];
         extraChoices = (book?.extra_requirements || []).map(r => r.selected_cv);
+        droppedExtras = new Set();
         const extraPanel = el('extra-review');
         extraPanel.replaceChildren();
         pendingIssuesInput = node('textarea', '');
@@ -882,7 +894,19 @@ function setupTPBs(parent, apiKey, initialShelf) {
                 const field = node('label', requirement.label);
                 field.append(select);
                 extraPanel.append(field);
-                if (!requirement.matches.length) extraPanel.append(node('small', 'Use the search icon on the TPB card to add this issue’s series.'));
+                const drop = button('Remove ' + requirement.label, () => {
+                    selected = selected.filter(i => i.comicvine_id !== extraChoices[index]);
+                    extraChoices[index] = null;
+                    droppedExtras.add(requirement.label);
+                    field.remove();
+                    drop.remove();
+                    hint?.remove();
+                    renderOrder();
+                });
+                drop.className = 'tpb-drop-extra';
+                extraPanel.append(drop);
+                let hint = null;
+                if (!requirement.matches.length) extraPanel.append(hint = node('small', 'Use the search icon on the TPB card to add this issue’s series.'));
                 const initial = requirement.item;
                 if (initial && !selected.some(i => i.comicvine_id === initial.comicvine_id)) selected.push(initial);
                 select.onchange = () => {
@@ -959,7 +983,7 @@ function setupTPBs(parent, apiKey, initialShelf) {
 				};
                 // Preview the complete draft, including pending references.
                 const keptPending = editing ? (editing.extra_requirements || [])
-                    .filter((r,i) => !extraChoices[i]).map(r => r.label) : [];
+                    .filter((r,i) => !extraChoices[i] && !droppedExtras.has(r.label)).map(r => r.label) : [];
 				const response = await sendAPI('POST', base + '/preview', apiKey, {},
                     {...data, pending_issues: [...new Set([...keptPending, ...upcoming])]});
 				const {result} = await response.json();
@@ -983,6 +1007,8 @@ function setupTPBs(parent, apiKey, initialShelf) {
                     const map = {books: list};
                     const preview = await sendAPI('POST', mapURL, apiKey, {}, map);
                     const mapResult = (await preview.json()).result;
+                    if (mapResult.blocked.length)
+                        throw Error(mapResult.blocked.map(b => b.title + ': ' + b.reason).join(' · '));
                     addPreview = {map, token: mapResult.token};
                     el('review').replaceChildren(card(mapResult.books[pos < 0 ? list.length - 1 : pos], true));
                 }
@@ -990,14 +1016,21 @@ function setupTPBs(parent, apiKey, initialShelf) {
 				el('submit').textContent = 'Save TPB';
 				return;
 			}
-			if (editing) {
-				await sendAPI('PUT', base + '/' + editing.id, apiKey, {},
-					{...reviewed, revision: editing.revision,
-                     pending_issues: pendingIssuesInput.value.split('\n').map(x => x.trim()).filter(Boolean),
-                     ...(editing.missing_extras ? {extra_choices: extraChoices} : {})});
-			} else {
-				await sendAPI('PUT', mapURL, apiKey, {}, addPreview);
-			}
+            try {
+                if (editing) {
+                    await sendAPI('PUT', base + '/' + editing.id, apiKey, {},
+                        {...reviewed, revision: editing.revision,
+                         pending_issues: pendingIssuesInput.value.split('\n').map(x => x.trim()).filter(Boolean),
+                         ...(editing.missing_extras ? {extra_choices: extraChoices,
+                             dropped_extras: [...droppedExtras]} : {})});
+                } else {
+                    await sendAPI('PUT', mapURL, apiKey, {}, addPreview);
+                }
+            } catch (error) {
+                // A refused draft needs a new preview, not the same token again.
+                invalidate();
+                throw error;
+            }
 			await close();
 		});
 	};

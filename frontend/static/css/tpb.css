@@ -556,3 +556,14 @@
 }
 
 #volume-issues .issue-sort label { color: var(--text-color); }
+
+#tpb-order {
+	max-height: 45vh;
+	overflow-y: auto;
+}
+#tpb-review details > summary, #tpb-map-review details > summary {
+	cursor: pointer;
+	min-height: 44px;
+	line-height: 44px;
+}
+#tpb-panel .tpb-drop-extra { margin-bottom: .75rem; }

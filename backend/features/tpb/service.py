@@ -67,7 +67,7 @@ def manual_book(db: Cursor, volume_id: int, data: dict, *, preview: bool,
     if preview:
         fields.add('pending_issues')
     if book_id is not None:
-        fields.update(('revision', 'extra_choices', 'pending_issues'))
+        fields.update(('revision', 'extra_choices', 'pending_issues', 'dropped_extras'))
     if not isinstance(data, dict) or data.keys() - fields:
         raise ValueError('Invalid book fields')
     refs = data.get('issues')
@@ -114,7 +114,13 @@ def manual_book(db: Cursor, volume_id: int, data: dict, *, preview: bool,
                             or any(cv is not None and (cv not in book.issues or cv not in
                                     {o['comicvine_id'] for o in r['matches']}) for cv, r in zip(choices, required))):
                         raise Conflict('Confirm the exact issue and series before saving')
-                    metadata['missing_extras'] = '; '.join(r['label'] for cv,r in zip(choices,required) if cv is None)
+                    dropped = data.get('dropped_extras', [])
+                    if (not isinstance(dropped, list) or any(not isinstance(x, str) for x in dropped)
+                            or set(dropped) - {r['label'] for r in required}
+                            or any(cv is not None and r['label'] in dropped for cv, r in zip(choices, required))):
+                        raise Conflict('Extra issues changed. Refresh the TPB.')
+                    metadata['missing_extras'] = '; '.join(
+                        r['label'] for cv,r in zip(choices,required) if cv is None and r['label'] not in dropped)
                 labels = [x.strip() for x in metadata.get('missing_extras', '').split(';') if x.strip()]
                 labels = list(dict.fromkeys(labels + pending))
                 if len('; '.join(labels)) > 4000:

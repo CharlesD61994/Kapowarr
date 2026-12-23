@@ -37,6 +37,7 @@ function setupTPBMap({mapURL, apiKey, parent, el, node, button, run, card, form,
 		});
 	}
 	function openMap(text) {
+        el('map-edit').open = true;
         form.hidden = el('add-lookup').hidden = true;
 		el('actions').hidden = el('books').hidden = true;
 		el('map').hidden = false;
@@ -91,7 +92,13 @@ function setupTPBMap({mapURL, apiKey, parent, el, node, button, run, card, form,
 	el('map-submit').onclick = () => run(async () => {
 		const map = {books: parseMap()};
 		if (confirmation) {
-			await sendAPI('PUT', mapURL, apiKey, {}, {map, token: confirmation});
+            try {
+                await sendAPI('PUT', mapURL, apiKey, {}, {map, token: confirmation});
+            } catch (error) {
+                // A refused draft needs a new preview, not the same token again.
+                resetMap();
+                throw error;
+            }
 			el('map').hidden = true;
 			return close();
 		}
@@ -100,10 +107,23 @@ function setupTPBMap({mapURL, apiKey, parent, el, node, button, run, card, form,
 		showMap(map.books);
 		const review = el('map-review');
 		if (result.removed.length) review.append(node('p', 'Remove from shelf · ' + result.removed.join(', ')));
-		for (const book of result.books) {
+        for (const item of result.blocked) {
+            const warning = node('p', item.title + ': ' + item.reason);
+            warning.className = 'tpb-error';
+            review.append(warning);
+        }
+        const changed = result.books.filter(book => book.change !== 'Keep' || book.notice);
+		for (const book of changed) {
 			review.append(node('strong', book.change + ' · ' + (book.confidence || 'manual')), card(book, true));
             if (book.notice) review.append(node('p', book.notice));
 		}
+        if (result.reordered) review.append(node('p', 'The order of the books changes.'));
+        const unchanged = result.books.length - changed.length;
+        if (unchanged) review.append(node('p', unchanged + ' unchanged'));
+        // Keep the result and the buttons close to each other.
+        el('map-edit').open = false;
+        review.scrollIntoView({block: 'nearest'});
+        if (result.blocked.length) return;
 		confirmation = result.token;
 		el('map-submit').textContent = 'Confirm ' + result.books.length + ' books';
 	});

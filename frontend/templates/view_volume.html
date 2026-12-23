@@ -6,14 +6,14 @@
 {% block css %}
 	<link rel="stylesheet" href="{{ url_for('static', filename='css/window.css') }}">
 	<link rel="stylesheet" href="{{ url_for('static', filename='css/view_volume.css', v='compact-series-header-5') }}">
-	<link rel="stylesheet" href="{{ url_for('static', filename='css/tpb.css', v='compact-shelf-2') }}">
+	<link rel="stylesheet" href="{{ url_for('static', filename='css/tpb.css', v='preview-flow-1') }}">
 {% endblock %}
 {% block js %}
 	<script src="{{ url_for('static', filename='js/tpb_covers.js', v='tpb-split-1') }}" defer></script>
 	<script src="{{ url_for('static', filename='js/tpb_retire.js', v='tpb-split-2') }}" defer></script>
 	<script src="{{ url_for('static', filename='js/tpb_catalog.js', v='tpb-split-3') }}" defer></script>
-	<script src="{{ url_for('static', filename='js/tpb_map.js', v='tpb-split-4') }}" defer></script>
-	<script src="{{ url_for('static', filename='js/tpb.js', v='tpb-split-4') }}" defer></script>
+	<script src="{{ url_for('static', filename='js/tpb_map.js', v='preview-flow-1') }}" defer></script>
+	<script src="{{ url_for('static', filename='js/tpb.js', v='preview-flow-1') }}" defer></script>
 	<script src="{{ url_for('static', filename='js/window.js') }}" defer></script>
 	<script src="{{ url_for('static', filename='js/view_volume.js', v='compact-series-header-4') }}" defer></script>
 {% endblock %}

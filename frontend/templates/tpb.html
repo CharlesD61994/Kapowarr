@@ -24,6 +24,8 @@
             <button type="button" id="tpb-map-import">Import JSON</button>
             <button type="button" id="tpb-map-export">Export JSON</button>
         </div>
+		<details id="tpb-map-edit" open>
+			<summary>Book list</summary>
 		<ol id="tpb-map-order"></ol>
 
 		<form id="tpb-range" class="tpb-fields">
@@ -33,6 +35,7 @@
 			<label>Last issue<input type="number" name="last" required></label>
 			<button>Add range</button>
 		</form>
+		</details>
 		<details id="tpb-json">
 			<summary>Edit JSON</summary>
 			<textarea id="tpb-raw" spellcheck="false" rows="12" aria-label="Book boundaries JSON"></textarea>

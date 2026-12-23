@@ -442,6 +442,8 @@ def check_future_edition(s):
     expect(pending).to_have_value('Superman (2023) #3\nSuperman (2023) #4\nSuperman (2023) #5\nSuperman Annual (2027) #1')
     page.click('#tpb-submit')
     expect(page.locator('#tpb-review').get_by_text('1 / 6 owned')).to_be_visible()
+    expect(page.locator('#tpb-review').get_by_text('Superman (2023) #3',exact=True)).not_to_be_visible()
+    page.locator('#tpb-review summary').click()
     expect(page.locator('#tpb-review').get_by_text('Superman (2023) #3',exact=True)).to_be_visible()
     expect(page.locator('#tpb-review').get_by_text('Ready to assemble',exact=True)).not_to_be_visible()
     page.get_by_text('Save TPB',exact=True).click()

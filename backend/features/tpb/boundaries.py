@@ -185,6 +185,28 @@ def _key(raw):
     return raw.get('book_id') or raw['volume']
 
 
+def _blocked(db, existing, rows, removed):
+    """Name the TPBs that would make confirmation fail, with the reason."""
+    result = []
+    def check(book, edited):
+        try:
+            if edited:
+                require_editable(db, book['id'])
+            elif db.execute(
+                    "SELECT 1 FROM tpb_jobs WHERE book_id=? AND status IN ('queued','running')",
+                    (book['id'],)).fetchone():
+                raise Conflict('Wait for the active TPB operation')
+        except Conflict as exc:
+            result.append(dict(title=book['title'], reason=str(exc)))
+    for book in removed:
+        check(book, True)
+    for row in rows:
+        previous = existing.get(_key(row))
+        if previous and previous[1] != row:
+            check(previous[0], any(previous[1][k] != row[k] for k in ('title', 'volume', 'isbn', 'issues')))
+    return result
+
+
 def boundaries(db: Cursor, volume_id: int, data, token=None) -> dict:
     """Replace only the selected shelf, after re-resolving the reviewed snapshot."""
     series_cv = _series(db, volume_id)
@@ -222,7 +244,10 @@ def boundaries(db: Cursor, volume_id: int, data, token=None) -> dict:
     rows = [_portable(asdict(book), info) for book, info in proposed]
     keys = {_key(row) for row in rows}
     removed = [book for book, raw in old if _key(raw) not in keys]
-    snapshot = digest([series_cv, old, rows, items])
+    # Only what saving depends on: a download moving or a monitoring change
+    # between preview and confirmation must not reject the draft.
+    identities = {cv: [i['issue_id'], i.get('volume_id'), i.get('kind')] for cv, i in items.items()}
+    snapshot = digest([series_cv, old, rows, identities])
     if token is None:
         preview = []
         for (book, info), row in zip(proposed, rows):
@@ -231,7 +256,10 @@ def boundaries(db: Cursor, volume_id: int, data, token=None) -> dict:
             preview.append(dict(_describe(asdict(book), items), change=change,
                                 notice=preserved.get(_key(row), ''),
                                 extra_requirements=extra_requirements(db, dict(info, series_cv=series_cv)), **info))
-        return dict(token=snapshot, books=preview, removed=[b['title'] for b in removed])
+        kept = [_key(raw) for _, raw in old if _key(raw) in keys]
+        return dict(token=snapshot, books=preview, removed=[b['title'] for b in removed],
+                    blocked=_blocked(db, existing, rows, removed),
+                    reordered=kept != [_key(row) for row in rows if _key(row) in existing])
     if token != snapshot:
         raise Conflict('Series or draft changed. Preview again')
 

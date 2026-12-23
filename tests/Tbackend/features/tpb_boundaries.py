@@ -178,6 +178,20 @@ class BoundariesTests(LibraryFixture):
         self.assertEqual([i['comicvine_id'] for i in book['issues']], [502,501])
         self.assertEqual(book['edition'], 'paperback')
 
+    def test_pending_extra_can_be_removed_in_edit(self):
+        self.apply([dict(title='Event', issue_range=[1,1],
+                         missing_extras=['Wrong Name #1', 'Superman Special #9'])])
+        body = dict(title='Event', isbn='', volume=None, revision=1,
+                    issues=[{'comicvine_id':501}], extra_choices=[None, None])
+        self.request('PUT', '/1', dict(body, dropped_extras=['Unrelated #1']), 409)
+        self.request('PUT', '/1', dict(body, dropped_extras=['Wrong Name #1']))
+        self.assertEqual(self.request()[0]['missing_extras'], 'Superman Special #9')
+
+    def test_confirmation_survives_monitoring_changes(self):
+        token = self.preview(self.map)['token']
+        self.db.execute('UPDATE issues SET monitored=1-monitored')
+        self.request('PUT', self.path, dict(map=self.map, token=token))
+
     def test_loupe_reuses_owned_and_confirms_wrong_run(self):
         self.apply([dict(title='Event', issue_range=[1,1], missing_extras=[
             'Action Comics (2016) #1', 'Action Comics (2023) #1'])])
