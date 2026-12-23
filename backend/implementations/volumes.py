@@ -1567,9 +1567,24 @@ def refresh_and_scan(
             .add(isd["comicvine_id"]))
 
     for vd in filtered_volume_datas:
-        if len(volume_issues_fetched.get(
+        fetched = len(volume_issues_fetched.get(
             vd["comicvine_id"]
-        ) or tuple()) != vd["issue_count"]:
+        ) or tuple())
+        if fetched < vd["issue_count"]:
+            # Cut short by a rate limit or a network error. Keep the previous
+            # date so that the next run tries again instead of waiting a day.
+            volume_id_, previous_fetch = cv_to_id_fetch[vd["comicvine_id"]]
+            LOGGER.warning(
+                'Only %d of %d issues received for volume %d, will retry',
+                fetched, vd["issue_count"], volume_id_
+            )
+            cursor.execute(
+                "UPDATE volumes SET last_cv_fetch = ? WHERE id = ?;",
+                (previous_fetch, volume_id_)
+            )
+            commit()
+
+        if fetched != vd["issue_count"]:
             continue
 
         # All issues of the volume have been fetched, which is not guaranteed
