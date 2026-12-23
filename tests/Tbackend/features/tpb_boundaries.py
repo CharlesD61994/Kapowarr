@@ -209,6 +209,10 @@ class BoundariesTests(LibraryFixture):
         self.assertTrue(response.json['error'].startswith('Book 2 (Broken): Unknown'), response.json)
         self.assertEqual(self.request(), [])
 
+    def test_confirmation_returns_the_books_to_assemble(self):
+        self.assertEqual(len(self.apply(self.map)['changed']), 2)
+        self.assertEqual(self.apply(self.map)['changed'], [])
+
     def test_loupe_reuses_owned_and_confirms_wrong_run(self):
         self.apply([dict(title='Event', issue_range=[1,1], missing_extras=[
             'Action Comics (2016) #1', 'Action Comics (2023) #1'])])

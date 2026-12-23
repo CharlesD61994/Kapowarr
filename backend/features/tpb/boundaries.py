@@ -281,10 +281,12 @@ def boundaries(db: Cursor, volume_id: int, data, token=None) -> dict:
             if previous and previous[1]['volume'] != row['volume']:
                 require_editable(db, previous[0]['id'])
                 db.execute('UPDATE tpb_books SET volume=NULL WHERE id=?', (previous[0]['id'],))
+        changed = []
         for position, ((book, info), row) in enumerate(zip(proposed, rows)):
             previous = existing.get(_key(row))
             if previous is None:
                 key = save_book(db, book)
+                changed.append(key)
             else:
                 current, before = previous
                 key = current['id']
@@ -294,6 +296,8 @@ def boundaries(db: Cursor, volume_id: int, data, token=None) -> dict:
                     raise Conflict('Wait for the active TPB operation: ' + current['title'])
                 if any(before[k] != row[k] for k in ('title', 'volume', 'isbn', 'issues')):
                     save_book(db, book, key, current['revision'])
+                if before != row:
+                    changed.append(key)
             db.execute("""
                 INSERT OR REPLACE INTO tpb_details(book_id, position, metadata)
                 VALUES (?, ?, ?)
@@ -305,5 +309,5 @@ def boundaries(db: Cursor, volume_id: int, data, token=None) -> dict:
         raise
     finally:
         db.execute('RELEASE tpb_map')
-    return {'saved': len(rows)}
+    return {'saved': len(rows), 'changed': changed}
 

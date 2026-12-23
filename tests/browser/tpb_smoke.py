@@ -178,7 +178,7 @@ def check_map_and_assembly(s):
     page.fill('#tpb-range input[name=last]', '1')
     page.click('#tpb-range button')
     page.click('#tpb-map-submit')
-    page.get_by_text('Confirm 2 books').click()
+    page.get_by_role('button', name='Save without assembling').click()
     page.wait_for_selector('#tpb-books > article:nth-child(2)')
     page.set_input_files('#tpb-file', exported.value.path())
     page.click('#tpb-map-submit')

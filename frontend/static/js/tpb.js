@@ -937,7 +937,7 @@ function setupTPBs(parent, apiKey, initialShelf) {
 	}
 
 	const mapURL = base + '/boundaries';
-	setupTPBMap({mapURL, apiKey, parent, el, node, button, run, card, form, close});
+	setupTPBMap({mapURL, bookURL: base, apiKey, parent, el, node, button, run, card, form, close, notify});
 
 	// Exact ISBN search is an explicit review step, not a discovery scan.
 	el('isbn-lookup').onsubmit = event => {

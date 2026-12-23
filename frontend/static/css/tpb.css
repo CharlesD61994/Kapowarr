@@ -84,7 +84,7 @@
 	gap: .35rem;
 	margin-top: 1.15rem;
 }
-#tpb-map details, #tpb-map-review article {
+#tpb-map details, #tpb-map-confirm article {
 	margin-block: 1rem;
 }
 #tpb-map summary {
@@ -149,7 +149,7 @@
 	gap: clamp(.65rem, 2.2vw, 1.25rem);
 	min-height: 9.5rem;
 }
-#tpb-review .tpb-card-heading, #tpb-map-review .tpb-card-heading { min-height: auto; }
+#tpb-review .tpb-card-heading, #tpb-map-confirm .tpb-card-heading { min-height: auto; }
 #tpb-panel .tpb-card-info { flex: 1; min-width: 0; }
 #tpb-panel .tpb-card-info h3 {
 	margin: 0 0 .45rem;
@@ -561,9 +561,30 @@
 	max-height: 45vh;
 	overflow-y: auto;
 }
-#tpb-review details > summary, #tpb-map-review details > summary {
+#tpb-review details > summary, #tpb-map-confirm details > summary {
 	cursor: pointer;
 	min-height: 44px;
 	line-height: 44px;
 }
 #tpb-panel .tpb-drop-extra { margin-bottom: .75rem; }
+#tpb-map-confirm {
+	width: min(36rem, calc(100vw - 2rem));
+	max-height: 85dvh;
+	overflow-y: auto;
+	box-sizing: border-box;
+	padding: 1rem;
+	border: 1px solid var(--border-color);
+	border-radius: 8px;
+	background: var(--background-color);
+	color: var(--text-color);
+}
+#tpb-map-confirm::backdrop { background: rgb(0 0 0 / .55); }
+#tpb-map-confirm h3 { margin-top: 0; }
+#tpb-map-confirm > form > .tpb-row {
+	position: sticky;
+	bottom: -1rem;
+	padding-block: .75rem;
+	background: var(--background-color);
+	flex-wrap: wrap;
+	justify-content: flex-end;
+}

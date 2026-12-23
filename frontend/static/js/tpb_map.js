@@ -1,14 +1,8 @@
 // The Boundaries editor: review, import and export how a series splits into
 // TPBs. card() draws a preview and close() returns to the shelf.
-function setupTPBMap({mapURL, apiKey, parent, el, node, button, run, card, form, close}) {
+function setupTPBMap({mapURL, bookURL, apiKey, parent, el, node, button, run, card, form, close, notify}) {
 	// Pullbox tpbShelf importJSON/exportJSON, using the native API and DOM.
 	const raw = el('raw');
-	let confirmation;
-	function resetMap() {
-		confirmation = null;
-		el('map-review').replaceChildren();
-		el('map-submit').textContent = 'Preview boundaries';
-	}
 	function parseMap() {
         let data;
         try {
@@ -22,7 +16,6 @@ function setupTPBMap({mapURL, apiKey, parent, el, node, button, run, card, form,
 		return list;
 	}
 	function showMap(list) {
-		resetMap();
 		raw.value = JSON.stringify({books: list}, null, 2);
 		el('map-order').replaceChildren();
 		list.forEach((book, i) => {
@@ -75,7 +68,6 @@ function setupTPBMap({mapURL, apiKey, parent, el, node, button, run, card, form,
 		setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 	});
 	raw.oninput = () => {
-		resetMap();
 		el('map-order').replaceChildren();
 	};
 	el('parse').onclick = () => run(() => showMap(parseMap()));
@@ -94,42 +86,83 @@ function setupTPBMap({mapURL, apiKey, parent, el, node, button, run, card, form,
 		el('map').hidden = true;
 		return close();
 	});
+	// One popup: what changes, then save and optionally start the assembly.
+	function confirmMap(result) {
+		const dialog = node('dialog', '');
+		dialog.id = 'tpb-map-confirm';
+		const content = node('form', '');
+		content.method = 'dialog';
+		content.append(node('h3', 'Confirm boundaries'));
+		if (result.removed.length) content.append(node('p', 'Remove from shelf · ' + result.removed.join(', ')));
+		for (const item of result.blocked) {
+			const warning = node('p', item.title + ': ' + item.reason);
+			warning.className = 'tpb-error';
+			content.append(warning);
+		}
+		const changed = result.books.filter(book => book.change !== 'Keep' || book.notice);
+		for (const book of changed) {
+			content.append(node('strong', book.change + ' · ' + (book.confidence || 'manual')), card(book, true));
+			if (book.notice) content.append(node('p', book.notice));
+		}
+		if (result.reordered) content.append(node('p', 'The order of the books changes.'));
+		const unchanged = result.books.length - changed.length;
+		if (unchanged) content.append(node('p', unchanged + ' unchanged'));
+		const ready = changed.filter(book => book.change !== 'Keep' && book.confidence !== 'estimated' &&
+			!book.missing_extras && book.owned_count === book.issues.length).length;
+
+		const actions = node('div', '');
+		actions.className = 'tpb-row';
+		const choice = (text, value, primary) => {
+			const control = node('button', text);
+			control.value = value;
+			if (primary) control.className = 'tpb-primary';
+			actions.append(control);
+		};
+		choice(result.blocked.length ? 'Close' : 'Cancel', '');
+		if (!result.blocked.length) {
+			if (ready) {
+				content.append(node('p', 'Assembling builds ' + ready + (ready > 1 ? ' TPBs' : ' TPB') +
+					' and removes the individual files each one replaces, after verification.'));
+				choice('Save without assembling', 'save');
+				choice('Confirm and assemble', 'assemble', true);
+			} else choice('Confirm ' + result.books.length + ' books', 'save', true);
+		}
+		content.append(actions);
+		dialog.append(content);
+		el('panel').append(dialog);
+		return new Promise(resolve => {
+			dialog.addEventListener('close', () => {
+				dialog.remove();
+				resolve(dialog.returnValue);
+			});
+			dialog.showModal();
+		});
+	}
+
 	el('map-submit').onclick = () => run(async () => {
 		const map = {books: parseMap()};
-		if (confirmation) {
-            try {
-                await sendAPI('PUT', mapURL, apiKey, {}, {map, token: confirmation});
-            } catch (error) {
-                // A refused draft needs a new preview, not the same token again.
-                resetMap();
-                throw error;
-            }
-			el('map').hidden = true;
-			return close();
-		}
 		const response = await sendAPI('POST', mapURL, apiKey, {}, map);
 		const {result} = await response.json();
 		showMap(map.books);
-		const review = el('map-review');
-		if (result.removed.length) review.append(node('p', 'Remove from shelf · ' + result.removed.join(', ')));
-        for (const item of result.blocked) {
-            const warning = node('p', item.title + ': ' + item.reason);
-            warning.className = 'tpb-error';
-            review.append(warning);
-        }
-        const changed = result.books.filter(book => book.change !== 'Keep' || book.notice);
-		for (const book of changed) {
-			review.append(node('strong', book.change + ' · ' + (book.confidence || 'manual')), card(book, true));
-            if (book.notice) review.append(node('p', book.notice));
+		const choice = await confirmMap(result);
+		if (!choice) return;
+		const saved = await (await sendAPI('PUT', mapURL, apiKey, {}, {map, token: result.token})).json();
+		el('map').hidden = true;
+		const failures = [];
+		let queued = 0;
+		if (choice === 'assemble') {
+			for (const id of saved.result.changed) {
+				try {
+					await sendAPI('POST', bookURL + '/' + id + '/assemble', apiKey);
+					queued++;
+				} catch (error) {
+					const body = error instanceof Response ? await error.json().catch(() => null) : null;
+					failures.push(body?.error || error.message || 'Assembly not started');
+				}
+			}
 		}
-        if (result.reordered) review.append(node('p', 'The order of the books changes.'));
-        const unchanged = result.books.length - changed.length;
-        if (unchanged) review.append(node('p', unchanged + ' unchanged'));
-        // Keep the result and the buttons close to each other.
-        el('map-edit').open = false;
-        review.scrollIntoView({block: 'nearest'});
-        if (result.blocked.length) return;
-		confirmation = result.token;
-		el('map-submit').textContent = 'Confirm ' + result.books.length + ' books';
+		await close();
+		if (choice === 'assemble') notify(queued + (queued > 1 ? ' TPBs' : ' TPB') + ' queued for assembly' +
+			(failures.length ? ' · not started: ' + [...new Set(failures)].join(' · ') : ''));
 	});
 }
