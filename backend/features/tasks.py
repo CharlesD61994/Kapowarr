@@ -20,7 +20,7 @@ from backend.features.search_full import auto_search
 from backend.implementations.conversion import mass_convert
 from backend.implementations.naming import mass_rename
 from backend.implementations.volumes import Volume, refresh_and_scan
-from backend.internals.db import get_db
+from backend.internals.db import commit, get_db
 from backend.internals.db_backup_import import backup_database
 from backend.internals.server import (Server, TaskAddedEvent, TaskEndedEvent,
                                       TaskStatusEvent, WebSocket)
@@ -214,51 +214,84 @@ class TaskHandler(metaclass=Singleton):
     def __check_intervals(self) -> None:
         "Check if any interval task needs to be run and add to queue if so"
         LOGGER.debug('Checking task intervals')
-        current_time = time()
+        failed = True
+        try:
+            current_time = time()
+            interval_tasks = get_db().execute(
+                "SELECT task_name, schedule, next_run FROM task_intervals "
+                "ORDER BY CASE WHEN task_name='wednesday_refresh' THEN 0 ELSE 1 END;"
+            ).fetchall()
+            LOGGER.debug(f'Task intervals: {list(map(dict, interval_tasks))}')
+            failed = False
+            for task in interval_tasks:
+                if task['next_run'] > current_time:
+                    continue
+                try:
+                    self.__run_interval_task(task)
+                except Exception:
+                    failed = True
+                    LOGGER.exception(
+                        'Could not start scheduled task %s', task['task_name'])
 
-        cursor = get_db()
-        interval_tasks = cursor.execute(
-            "SELECT task_name, schedule, next_run FROM task_intervals "
-            "ORDER BY CASE WHEN task_name='wednesday_refresh' THEN 0 ELSE 1 END;"
-        ).fetchall()
-        LOGGER.debug(f'Task intervals: {list(map(dict, interval_tasks))}')
-        for task in interval_tasks:
-            if task['next_run'] <= current_time:
-                identifier = task['task_name']
-                TaskClass = self.tasks[identifier]
-                from backend.internals.settings import Settings
-                from backend.features.tpb import komga
-                actions = {t['task'].action for t in self.queue}
-                enabled = True
-                if identifier == 'wednesday_refresh':
-                    enabled = (Settings().sv.wednesday_refresh and identifier not in actions
-                               and datetime.now(ZoneInfo('America/Toronto')).weekday() == 2)
-                elif identifier == 'komga_sync':
-                    enabled = komga.has_pending(cursor) and identifier not in actions
-                elif identifier == 'tpb_watch':
-                    from backend.features.tpb import watch
-                    enabled = watch.has_pending(cursor) and identifier not in actions
-                elif TaskClass is UpdateAll:
-                    enabled = 'wednesday_refresh' not in actions
-                if enabled:
-                    self.add(TaskClass(allow_skipping=True) if TaskClass is UpdateAll else
-                             TaskClass(seed_existing=False) if identifier == 'komga_sync' else TaskClass())
-                next_run = schedule_next(identifier, task["schedule"])
-                cursor.execute(
-                    "UPDATE task_intervals SET next_run = ? WHERE task_name = ?;",
-                    (next_run, task['task_name']))
+        except Exception:
+            LOGGER.exception('Could not check the task intervals')
 
-        self.handle_intervals()
+        finally:
+            # Without a new timer, nothing is scheduled until a restart
+            self.handle_intervals(retry_delay=60 if failed else 1)
         return
 
-    def handle_intervals(self) -> None:
-        "Find next time an interval task needs to be run"
-        next_run: int = get_db().execute(
-            "SELECT MIN(next_run) FROM task_intervals"
-        ).fetchone()[0]
-        timedelta = next_run - round(time()) + 1
+    def __run_interval_task(self, task: Any) -> None:
+        "Plan the next run of a due task and add it to the queue"
+        identifier = task['task_name']
+        TaskClass = self.tasks[identifier]
+        from backend.internals.settings import Settings
+        from backend.features.tpb import komga
+        cursor = get_db()
+        actions = {t['task'].action for t in self.queue}
+        enabled = True
+        if identifier == 'wednesday_refresh':
+            enabled = (Settings().sv.wednesday_refresh and identifier not in actions
+                       and datetime.now(ZoneInfo('America/Toronto')).weekday() == 2)
+        elif identifier == 'komga_sync':
+            enabled = komga.has_pending(cursor) and identifier not in actions
+        elif identifier == 'tpb_watch':
+            from backend.features.tpb import watch
+            enabled = watch.has_pending(cursor) and identifier not in actions
+        elif TaskClass is UpdateAll:
+            enabled = 'wednesday_refresh' not in actions
+
+        cursor.execute(
+            "UPDATE task_intervals SET next_run = ? WHERE task_name = ?;",
+            (schedule_next(identifier, task["schedule"]), identifier))
+        # Release the database before the task starts writing to it
+        commit()
+
+        if enabled:
+            self.add(TaskClass(allow_skipping=True) if TaskClass is UpdateAll else
+                     TaskClass(seed_existing=False) if identifier == 'komga_sync' else TaskClass())
+        return
+
+    def handle_intervals(self, retry_delay: int = 1) -> None:
+        """Find next time an interval task needs to be run.
+
+        Args:
+            retry_delay (int, optional): The minimum time to wait, in seconds.
+                Defaults to 1.
+        """
+        try:
+            next_run: int = get_db().execute(
+                "SELECT MIN(next_run) FROM task_intervals"
+            ).fetchone()[0]
+            timedelta = max(next_run - round(time()) + 1, retry_delay)
+        except Exception:
+            LOGGER.exception('Could not read the next task interval')
+            timedelta = 60
         LOGGER.debug(f'Next interval task is in {timedelta} seconds')
 
+        if self.task_interval_waiter:
+            # Only keep one chain of timers
+            self.task_interval_waiter.cancel()
         self.task_interval_waiter = Server().get_db_timer_thread(
             interval=timedelta,
             target=self.__check_intervals,

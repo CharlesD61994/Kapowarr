@@ -33,6 +33,9 @@ function convertTime(epoch, future) {
 	if (epoch === null)
 		return 'Never';
 
+	if (future && epoch <= Date.now() / 1000)
+		return 'now';
+
 	const deltaSeconds = Math.round(Math.abs(Date.now() / 1000 - epoch));
 	const deltaMinutes = Math.round(deltaSeconds / 60);
 	const deltaHours = Math.round(deltaMinutes / 60);
